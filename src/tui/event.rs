@@ -1,0 +1,58 @@
+use crate::analyze::AnalyzeEvent;
+use crate::api::{RunStats, StreamEvent};
+use crate::config::InstalledModelRow;
+use crate::eval::{BenchEvent, EvalEvent};
+use crate::install::{DiagRelease, ProgressMsg, StatusSnapshot};
+use crate::monitor::MonitorSnapshot;
+use crate::ocr::OcrEvent;
+use crate::orphans::CleanupReport;
+use crate::show::{ActivitySummary, ConversationDetail};
+use crate::watch::{ErrorEntry, WatchEntry};
+use crossterm::event::KeyEvent;
+
+#[derive(Debug)]
+pub enum AppEvent {
+    Key(KeyEvent),
+    Resize,
+    Tick,
+    RefreshTick,
+
+    // Dashboard & lifecycle
+    StatusUpdated(StatusSnapshot),
+    MonitorUpdated(MonitorSnapshot),
+    ServerOutput(String),
+    InstallProgress(ProgressMsg),
+    InstallDone(Result<String, String>),
+    DiagLoaded(Result<Vec<DiagRelease>, String>),
+
+    // Models
+    InstalledModelsLoaded {
+        rows: Result<Vec<InstalledModelRow>, String>,
+        avail_ram_gb: u64,
+    },
+    ModelJobProgress(ProgressMsg),
+    ModelJobDone(Result<String, String>),
+    CleanupLoaded(CleanupReport),
+
+    // Chat
+    ChatStream(StreamEvent),
+    ChatDone(Result<(String, String, RunStats), String>),
+
+    // Logs (Watch / Errors / Show)
+    WatchItem(WatchEntry),
+    ErrorsLoaded(Result<Vec<ErrorEntry>, String>),
+    ConversationsLoaded(Result<Vec<ActivitySummary>, String>),
+    ConversationDetailLoaded(ConversationDetail),
+
+    // Analyze & OCR
+    Analyze(AnalyzeEvent),
+    AnalyzeFinished(Result<(), String>),
+    Ocr(OcrEvent),
+    OcrFinished(Result<(), String>),
+
+    // Bench & Eval
+    Bench(BenchEvent),
+    BenchFinished(Result<(), String>),
+    Eval(EvalEvent),
+    EvalFinished(Result<(), String>),
+}

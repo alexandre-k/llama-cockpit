@@ -1,0 +1,2412 @@
+use crate::analyze::{self, AnalyzeEvent};
+use crate::api::{format_summary_plain, ApiClient, StreamEvent};
+use crate::config::{self, AppConfig, CATALOG};
+use crate::eval::{self, BenchEvent, EvalConfig, EvalEvent, DEFAULT_PAIRS};
+use crate::install::{self, DiagRelease, ProgressMsg};
+use crate::ocr::{self, OcrEvent};
+use crate::orphans;
+use crate::show;
+use crate::tui::event::AppEvent;
+use crate::tui::tabs::analyze_ocr::{AnalyzeOcrState, AnalyzeOcrSubView, LANG_PRESETS, OCR_MODES};
+use crate::tui::tabs::bench_eval::{BenchEvalState, BenchEvalSubView, StepPauseState, EVAL_SUITES};
+use crate::tui::tabs::chat::{ChatMessage, ChatRole, ChatState};
+use crate::tui::tabs::dashboard::DashboardState;
+use crate::tui::tabs::logs::{LogsState, LogsSubView};
+use crate::tui::tabs::models::{ModelsState, ModelsSubView};
+use crate::tui::tabs::settings::SettingsState;
+use crate::tui::text::TextInput;
+use crate::watch;
+use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use serde_json::json;
+use std::process::Stdio;
+use std::time::{Duration, Instant};
+use tokio::io::{AsyncBufReadExt, BufReader};
+use tokio::sync::{mpsc, oneshot};
+use tokio::task::JoinHandle;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Tab {
+    Dashboard,
+    Models,
+    Chat,
+    Logs,
+    AnalyzeOcr,
+    BenchEval,
+    Settings,
+}
+
+impl Tab {
+    pub const ALL: &'static [Tab] = &[
+        Tab::Dashboard,
+        Tab::Models,
+        Tab::Chat,
+        Tab::Logs,
+        Tab::AnalyzeOcr,
+        Tab::BenchEval,
+        Tab::Settings,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Tab::Dashboard => "Dashboard",
+            Tab::Models => "Models",
+            Tab::Chat => "Chat",
+            Tab::Logs => "Logs",
+            Tab::AnalyzeOcr => "Analyze/OCR",
+            Tab::BenchEval => "Bench/Eval",
+            Tab::Settings => "Settings",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Tab::Dashboard => "Dash",
+            Tab::Models => "Mod",
+            Tab::Chat => "Chat",
+            Tab::Logs => "Logs",
+            Tab::AnalyzeOcr => "An/O",
+            Tab::BenchEval => "Eval",
+            Tab::Settings => "Set",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        let i = Tab::ALL.iter().position(|&t| t == self).unwrap_or(0);
+        Tab::ALL[(i + 1) % Tab::ALL.len()]
+    }
+
+    pub fn prev(self) -> Self {
+        let i = Tab::ALL.iter().position(|&t| t == self).unwrap_or(0);
+        Tab::ALL[(i + Tab::ALL.len() - 1) % Tab::ALL.len()]
+    }
+
+    pub fn from_str_name(s: &str) -> Option<Self> {
+        match s.trim().to_lowercase().as_str() {
+            "dashboard" | "dash" | "monitor" | "status" | "1" => Some(Tab::Dashboard),
+            "models" | "model" | "add" | "cleanup" | "2" => Some(Tab::Models),
+            "chat" | "3" => Some(Tab::Chat),
+            "logs" | "log" | "watch" | "errors" | "show" | "4" => Some(Tab::Logs),
+            "analyze" | "ocr" | "analyze-ocr" | "analyze_ocr" | "5" => Some(Tab::AnalyzeOcr),
+            "bench" | "eval" | "bench-eval" | "bench_eval" | "6" => Some(Tab::BenchEval),
+            "settings" | "setting" | "key" | "config" | "7" => Some(Tab::Settings),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InputMode {
+    Normal,
+    Editing,
+    Modal,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PendingGpuAction {
+    StartServer { update: bool },
+    Install { update: bool },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConfirmAction {
+    QuitApp,
+    SuspendForGpuOn(PendingGpuAction),
+    KeyOff,
+    KeyNew,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ModelPickerTarget {
+    ChatModel,
+    AnalyzeModel,
+    OcrModel,
+    BenchModel,
+    EvalJudge,
+}
+
+#[derive(Debug, Clone)]
+pub enum Modal {
+    Help,
+    Confirm {
+        title: String,
+        message: String,
+        action: ConfirmAction,
+        alt_label: Option<String>,
+        alt_action: Option<PendingGpuAction>,
+    },
+    CtxEdit {
+        model_id: String,
+        input: TextInput,
+        error: Option<String>,
+    },
+    DiagView {
+        loading: bool,
+        releases: Vec<DiagRelease>,
+        error: Option<String>,
+        scroll: u16,
+    },
+    ModelPicker {
+        target: ModelPickerTarget,
+        options: Vec<String>,
+        selected: usize,
+    },
+    RenameCommands {
+        commands: Vec<String>,
+        scroll: u16,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ToastKind {
+    Info,
+    Ok,
+    Warn,
+    Error,
+}
+
+#[derive(Debug, Clone)]
+pub struct Toast {
+    pub message: String,
+    pub kind: ToastKind,
+    pub expires_at: Instant,
+}
+
+#[derive(Debug, Clone)]
+pub struct DownloadProgress {
+    pub file: String,
+    pub done_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub pct: Option<u8>,
+    pub retry: Option<(u32, String)>,
+}
+
+const SPINNER_FRAMES: &[char] = &['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏'];
+
+pub struct App {
+    pub cfg: AppConfig,
+    pub api: ApiClient,
+    pub event_tx: mpsc::UnboundedSender<AppEvent>,
+
+    pub tab: Tab,
+    pub mode: InputMode,
+    pub modal: Option<Modal>,
+    pub toast: Option<Toast>,
+    pub should_quit: bool,
+    pub tick_count: u64,
+
+    pub dashboard: DashboardState,
+    pub models: ModelsState,
+    pub chat: ChatState,
+    pub logs: LogsState,
+    pub analyze_ocr: AnalyzeOcrState,
+    pub bench_eval: BenchEvalState,
+    pub settings: SettingsState,
+
+    // Suspend request for interactive sudo (gpu_on) outside raw mode
+    pub suspend_request: Option<PendingGpuAction>,
+
+    // Async handles / child processes
+    pub server_child: Option<tokio::process::Child>,
+    install_handle: Option<JoinHandle<()>>,
+    model_job_handle: Option<JoinHandle<()>>,
+    chat_handle: Option<JoinHandle<()>>,
+    analyze_handle: Option<JoinHandle<()>>,
+    ocr_handle: Option<JoinHandle<()>>,
+    bench_handle: Option<JoinHandle<()>>,
+    eval_handle: Option<JoinHandle<()>>,
+    eval_cancel_tx: Option<oneshot::Sender<()>>,
+    eval_step_tx: Option<mpsc::UnboundedSender<()>>,
+}
+
+impl App {
+    pub fn new(
+        cfg: AppConfig,
+        api: ApiClient,
+        event_tx: mpsc::UnboundedSender<AppEvent>,
+        initial_tab: Tab,
+    ) -> Self {
+        let def_model = cfg.default_model();
+        Self {
+            cfg,
+            api,
+            event_tx,
+            tab: initial_tab,
+            mode: InputMode::Normal,
+            modal: None,
+            toast: None,
+            should_quit: false,
+            tick_count: 0,
+            dashboard: DashboardState::default(),
+            models: ModelsState::default(),
+            chat: ChatState::new(def_model.clone()),
+            logs: LogsState::default(),
+            analyze_ocr: AnalyzeOcrState::default(),
+            bench_eval: BenchEvalState::new(def_model),
+            settings: SettingsState::default(),
+            suspend_request: None,
+            server_child: None,
+            install_handle: None,
+            model_job_handle: None,
+            chat_handle: None,
+            analyze_handle: None,
+            ocr_handle: None,
+            bench_handle: None,
+            eval_handle: None,
+            eval_cancel_tx: None,
+            eval_step_tx: None,
+        }
+    }
+
+    pub fn spinner_char(&self) -> char {
+        SPINNER_FRAMES[(self.tick_count as usize) % SPINNER_FRAMES.len()]
+    }
+
+    pub fn has_owned_server(&self) -> bool {
+        self.server_child.is_some()
+    }
+
+    pub fn has_active_work(&self) -> bool {
+        self.has_owned_server()
+            || self.dashboard.install_running
+            || self.models.job_running
+            || self.bench_eval.eval_running
+            || self.bench_eval.bench_running
+            || self.analyze_ocr.a_running
+            || self.analyze_ocr.o_running
+    }
+
+    pub fn toast(&mut self, msg: impl Into<String>, kind: ToastKind) {
+        self.toast = Some(Toast {
+            message: msg.into(),
+            kind,
+            expires_at: Instant::now() + Duration::from_secs(5),
+        });
+    }
+
+    pub fn open_modal(&mut self, modal: Modal) {
+        self.modal = Some(modal);
+        self.mode = InputMode::Modal;
+    }
+
+    pub fn trigger_initial_loads(&self) {
+        self.spawn_status_refresh();
+        self.spawn_models_refresh(false);
+        self.spawn_cleanup_scan();
+        self.spawn_errors_refresh();
+        self.spawn_conversations_refresh();
+    }
+
+    pub fn spawn_status_refresh(&self) {
+        let cfg = self.cfg.clone();
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let snap = tokio::task::spawn_blocking(move || install::gather_status(&cfg))
+                .await
+                .ok();
+            if let Some(s) = snap {
+                let _ = tx.send(AppEvent::StatusUpdated(s));
+            }
+        });
+    }
+
+    pub fn spawn_models_refresh(&self, rescan: bool) {
+        let cfg = self.cfg.clone();
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let res = tokio::task::spawn_blocking(move || {
+                let rows = config::list_installed_models_detailed(&cfg, rescan)
+                    .map_err(|e| e.to_string());
+                let ram = install::avail_ram_gb();
+                (rows, ram)
+            })
+            .await;
+            if let Ok((rows, avail_ram_gb)) = res {
+                let _ = tx.send(AppEvent::InstalledModelsLoaded { rows, avail_ram_gb });
+            }
+        });
+    }
+
+    pub fn spawn_cleanup_scan(&self) {
+        let root = self.cfg.models_dir.clone();
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            if let Ok(report) = tokio::task::spawn_blocking(move || orphans::analyze_cleanup(&root)).await {
+                let _ = tx.send(AppEvent::CleanupLoaded(report));
+            }
+        });
+    }
+
+    pub fn spawn_errors_refresh(&self) {
+        let api = self.api.clone();
+        let last = self.logs.errors_last;
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let res = watch::fetch_errors(&api, last).await;
+            let _ = tx.send(AppEvent::ErrorsLoaded(res));
+        });
+    }
+
+    pub fn spawn_conversations_refresh(&self) {
+        let api = self.api.clone();
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let res = show::fetch_recent_conversations(&api, 100).await;
+            let _ = tx.send(AppEvent::ConversationsLoaded(res));
+        });
+    }
+
+    pub fn spawn_conversation_detail(&self, row: serde_json::Value) {
+        let api = self.api.clone();
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let detail = show::fetch_conversation_detail(&api, &row).await;
+            let _ = tx.send(AppEvent::ConversationDetailLoaded(detail));
+        });
+    }
+
+    pub fn spawn_diag(&mut self) {
+        self.open_modal(Modal::DiagView {
+            loading: true,
+            releases: Vec::new(),
+            error: None,
+            scroll: 0,
+        });
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let res = install::fetch_diag().await.map_err(|e| e.to_string());
+            let _ = tx.send(AppEvent::DiagLoaded(res));
+        });
+    }
+
+    pub fn request_gpu_action(&mut self, action: PendingGpuAction) {
+        let needs_sudo = matches!(action, PendingGpuAction::StartServer { .. })
+            && !install::is_nvidia_uvm_loaded();
+        if needs_sudo {
+            self.open_modal(Modal::Confirm {
+                title: "Load NVIDIA Driver Module".into(),
+                message: "nvidia_uvm is not loaded. Suspend the TUI briefly to run 'sudo modprobe nvidia_uvm' interactively?".into(),
+                action: ConfirmAction::SuspendForGpuOn(action),
+                alt_label: Some("Start without sudo".into()),
+                alt_action: Some(action),
+            });
+            return;
+        }
+        self.execute_gpu_action(action);
+    }
+
+    pub fn execute_gpu_action(&mut self, action: PendingGpuAction) {
+        match action {
+            PendingGpuAction::StartServer { update } => {
+                self.start_managed_server(update);
+            }
+            PendingGpuAction::Install { update } => {
+                self.start_install_task(update);
+            }
+        }
+    }
+
+    fn start_install_task(&mut self, update: bool) {
+        if self.dashboard.install_running {
+            self.toast("Install/update is already running.", ToastKind::Warn);
+            return;
+        }
+        self.dashboard.install_running = true;
+        self.dashboard.show_logs = true;
+        self.dashboard.install_progress = None;
+        self.dashboard.push_log(if update {
+            "Starting update...".into()
+        } else {
+            "Starting install...".into()
+        });
+        let cfg = self.cfg.clone();
+        let tx = self.event_tx.clone();
+        self.install_handle = Some(tokio::spawn(async move {
+            let (ptx, mut prx) = mpsc::unbounded_channel::<ProgressMsg>();
+            let tx_fwd = tx.clone();
+            let fwd = tokio::spawn(async move {
+                while let Some(msg) = prx.recv().await {
+                    let _ = tx_fwd.send(AppEvent::InstallProgress(msg));
+                }
+            });
+            let res = install::run_install_progress(&cfg, update, &ptx)
+                .await
+                .map_err(|e| e.to_string());
+            drop(ptx);
+            let _ = fwd.await;
+            let _ = tx.send(AppEvent::InstallDone(res));
+        }));
+    }
+
+    fn start_managed_server(&mut self, update: bool) {
+        if self.has_owned_server() {
+            self.toast("TUI-managed llama-swap is already running.", ToastKind::Warn);
+            return;
+        }
+        if install::port_open(self.cfg.port) {
+            self.toast(
+                format!("Port {} is already in use by an external server.", self.cfg.port),
+                ToastKind::Warn,
+            );
+            return;
+        }
+        let swap_bin = self.cfg.bin_dir.join("llama-swap");
+        if !swap_bin.exists() && !update {
+            self.toast("Not installed yet. Press 'I' to install first.", ToastKind::Warn);
+            return;
+        }
+        self.dashboard.show_logs = true;
+        if update {
+            self.dashboard.install_running = true;
+            self.dashboard.push_log("Checking for updates before starting server...".into());
+            let cfg = self.cfg.clone();
+            let tx = self.event_tx.clone();
+            self.install_handle = Some(tokio::spawn(async move {
+                let (ptx, mut prx) = mpsc::unbounded_channel::<ProgressMsg>();
+                let tx_fwd = tx.clone();
+                let fwd = tokio::spawn(async move {
+                    while let Some(msg) = prx.recv().await {
+                        let _ = tx_fwd.send(AppEvent::InstallProgress(msg));
+                    }
+                });
+                let _ = install::install_llamacpp_progress(&cfg, true, &ptx).await;
+                let _ = install::install_swap_progress(&cfg, true, &ptx).await;
+                drop(ptx);
+                let _ = fwd.await;
+                let _ = tx.send(AppEvent::InstallDone(Ok("__start_after_update__".into())));
+            }));
+            return;
+        }
+        self.spawn_llama_swap_child();
+    }
+
+    fn spawn_llama_swap_child(&mut self) {
+        if let Err(e) = config::write_config(&self.cfg) {
+            self.toast(format!("Failed to write config.yaml: {e}"), ToastKind::Error);
+            return;
+        }
+        let swap_bin = self.cfg.bin_dir.join("llama-swap");
+        let active = self.cfg.active_config_path();
+        let mut cmd = tokio::process::Command::new(&swap_bin);
+        cmd.args([
+            "--config",
+            &active.to_string_lossy(),
+            "--listen",
+            &self.cfg.listen_addr,
+        ])
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+
+        match cmd.spawn() {
+            Ok(mut child) => {
+                if let Some(stdout) = child.stdout.take() {
+                    let tx = self.event_tx.clone();
+                    tokio::spawn(async move {
+                        let mut lines = BufReader::new(stdout).lines();
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            let _ = tx.send(AppEvent::ServerOutput(line));
+                        }
+                    });
+                }
+                if let Some(stderr) = child.stderr.take() {
+                    let tx = self.event_tx.clone();
+                    tokio::spawn(async move {
+                        let mut lines = BufReader::new(stderr).lines();
+                        while let Ok(Some(line)) = lines.next_line().await {
+                            let _ = tx.send(AppEvent::ServerOutput(line));
+                        }
+                    });
+                }
+                self.dashboard.push_log(format!(
+                    "Started llama-swap on {}",
+                    self.cfg.listen_addr
+                ));
+                self.dashboard.server_owned = true;
+                self.server_child = Some(child);
+                self.toast("Started llama-swap.", ToastKind::Ok);
+                self.spawn_status_refresh();
+            }
+            Err(e) => {
+                self.toast(format!("Failed to start llama-swap: {e}"), ToastKind::Error);
+            }
+        }
+    }
+
+    pub async fn stop_managed_server(&mut self) {
+        let Some(mut child) = self.server_child.take() else {
+            return;
+        };
+        if let Some(pid) = child.id() {
+            unsafe {
+                libc::kill(pid as i32, libc::SIGTERM);
+            }
+        }
+        let _ = tokio::time::timeout(Duration::from_secs(5), child.wait()).await;
+        let _ = child.kill().await;
+        self.dashboard.server_owned = false;
+        self.dashboard.push_log("Stopped llama-swap.".into());
+        self.toast("Stopped llama-swap.", ToastKind::Info);
+        self.spawn_status_refresh();
+    }
+
+    pub async fn shutdown_tasks(&mut self) {
+        if let Some(tx) = self.eval_cancel_tx.take() {
+            let _ = tx.send(());
+        }
+        if let Some(h) = self.eval_handle.take() {
+            let _ = tokio::time::timeout(Duration::from_secs(5), h).await;
+        }
+        for h in [
+            self.install_handle.take(),
+            self.model_job_handle.take(),
+            self.chat_handle.take(),
+            self.analyze_handle.take(),
+            self.ocr_handle.take(),
+            self.bench_handle.take(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            h.abort();
+        }
+        self.stop_managed_server().await;
+    }
+
+    fn start_model_download(&mut self, catalog_name: String, vision: bool) {
+        if self.models.job_running {
+            self.toast("A model download is already running.", ToastKind::Warn);
+            return;
+        }
+        self.models.job_running = true;
+        self.models.job_status = format!("Downloading {catalog_name}...");
+        self.models.job_progress = None;
+        let cfg = self.cfg.clone();
+        let tx = self.event_tx.clone();
+        self.model_job_handle = Some(tokio::spawn(async move {
+            let (ptx, mut prx) = mpsc::unbounded_channel::<ProgressMsg>();
+            let tx_fwd = tx.clone();
+            let fwd = tokio::spawn(async move {
+                while let Some(msg) = prx.recv().await {
+                    let _ = tx_fwd.send(AppEvent::ModelJobProgress(msg));
+                }
+            });
+            let res = install::add_model_progress(&cfg, &catalog_name, vision, &ptx)
+                .await
+                .map_err(|e| e.to_string());
+            drop(ptx);
+            let _ = fwd.await;
+            let _ = tx.send(AppEvent::ModelJobDone(res));
+        }));
+    }
+
+    fn start_mmproj_download(&mut self, catalog_name: String) {
+        if self.models.job_running {
+            self.toast("A model download is already running.", ToastKind::Warn);
+            return;
+        }
+        self.models.job_running = true;
+        self.models.job_status = format!("Downloading vision part for {catalog_name}...");
+        self.models.job_progress = None;
+        let cfg = self.cfg.clone();
+        let tx = self.event_tx.clone();
+        self.model_job_handle = Some(tokio::spawn(async move {
+            let (ptx, mut prx) = mpsc::unbounded_channel::<ProgressMsg>();
+            let tx_fwd = tx.clone();
+            let fwd = tokio::spawn(async move {
+                while let Some(msg) = prx.recv().await {
+                    let _ = tx_fwd.send(AppEvent::ModelJobProgress(msg));
+                }
+            });
+            let res = install::download_mmproj_progress(&cfg, &catalog_name, &ptx)
+                .await
+                .map_err(|e| e.to_string());
+            drop(ptx);
+            let _ = fwd.await;
+            let _ = tx.send(AppEvent::ModelJobDone(res));
+        }));
+    }
+
+    fn send_chat_input(&mut self) {
+        let raw = self.chat.input.value().trim().to_string();
+        if raw.is_empty() {
+            return;
+        }
+        self.chat.input.clear();
+        match raw.as_str() {
+            "exit" | "quit" => {
+                self.mode = InputMode::Normal;
+                self.chat.history.push(ChatMessage {
+                    role: ChatRole::Notice,
+                    content: "(left chat input; press 'q' to quit app)".into(),
+                });
+                return;
+            }
+            "/fast" => {
+                self.chat.fast = true;
+                self.chat.history.push(ChatMessage {
+                    role: ChatRole::Notice,
+                    content: "(thinking off)".into(),
+                });
+                return;
+            }
+            "/think" => {
+                self.chat.fast = false;
+                self.chat.history.push(ChatMessage {
+                    role: ChatRole::Notice,
+                    content: "(thinking on)".into(),
+                });
+                return;
+            }
+            "/reset" => {
+                self.chat.reset();
+                return;
+            }
+            "/stats" => {
+                let text = match &self.chat.last_stats {
+                    Some(st) => format_summary_plain(st, false),
+                    None => "(no answer yet)".into(),
+                };
+                self.chat.history.push(ChatMessage {
+                    role: ChatRole::Notice,
+                    content: text,
+                });
+                return;
+            }
+            _ => {}
+        }
+
+        if self.chat.streaming {
+            self.toast("Wait for current reply or press Esc to cancel.", ToastKind::Warn);
+            return;
+        }
+        self.chat.push_user_message(raw);
+        self.chat.streaming = true;
+        self.chat.stream_status = "waiting for server...".into();
+        self.chat.live_reasoning.clear();
+        self.chat.live_answer.clear();
+        self.chat.live_tokens = 0;
+        self.chat.live_tps = 0.0;
+        self.chat.scroll_from_bottom = 0;
+
+        let model_id = if self.chat.fast && !self.chat.model.ends_with(":fast") {
+            format!("{}:fast", self.chat.model)
+        } else {
+            self.chat.model.clone()
+        };
+        let body = json!({
+            "model": model_id,
+            "messages": self.chat.api_messages,
+        });
+        let api = self.api.clone();
+        let tx = self.event_tx.clone();
+        self.chat_handle = Some(tokio::spawn(async move {
+            let tx_ev = tx.clone();
+            let res = api
+                .stream_chat_with_events(body, move |ev| {
+                    let _ = tx_ev.send(AppEvent::ChatStream(ev));
+                })
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppEvent::ChatDone(res));
+        }));
+    }
+
+    fn start_analyze(&mut self) {
+        if self.analyze_ocr.a_running {
+            return;
+        }
+        let source = self.analyze_ocr.a_source.value().trim().to_string();
+        if source.is_empty() {
+            self.toast("Enter a source file path or URL.", ToastKind::Warn);
+            return;
+        }
+        let lang = self.analyze_ocr.a_lang.value().trim().to_string();
+        let model_opt = Some(self.analyze_ocr.a_model.value().trim().to_string())
+            .filter(|s| !s.is_empty());
+        let host_opt = Some(self.analyze_ocr.a_host.value().trim().to_string())
+            .filter(|s| !s.is_empty());
+        let fast = self.analyze_ocr.a_fast;
+        let api = ApiClient::new(&self.cfg, host_opt.as_deref());
+
+        self.analyze_ocr.a_running = true;
+        self.analyze_ocr.a_status = "starting...".into();
+        self.analyze_ocr.a_reasoning.clear();
+        self.analyze_ocr.a_output.clear();
+        self.analyze_ocr.a_summary.clear();
+        self.analyze_ocr.a_saved_path = None;
+        self.analyze_ocr.a_error = None;
+        self.analyze_ocr.a_scroll = 0;
+
+        let tx = self.event_tx.clone();
+        self.analyze_handle = Some(tokio::spawn(async move {
+            let (atx, mut arx) = mpsc::unbounded_channel::<AnalyzeEvent>();
+            let tx_fwd = tx.clone();
+            let fwd = tokio::spawn(async move {
+                while let Some(ev) = arx.recv().await {
+                    let _ = tx_fwd.send(AppEvent::Analyze(ev));
+                }
+            });
+            let res = analyze::run_analyze_streaming(
+                &api,
+                &source,
+                if lang.is_empty() { "the same language as the article" } else { &lang },
+                fast,
+                model_opt.as_deref(),
+                atx,
+            )
+            .await
+            .map_err(|e| e.to_string());
+            let _ = fwd.await;
+            let _ = tx.send(AppEvent::AnalyzeFinished(res));
+        }));
+    }
+
+    fn start_ocr(&mut self) {
+        if self.analyze_ocr.o_running {
+            return;
+        }
+        let image = self.analyze_ocr.o_image.value().trim().to_string();
+        if image.is_empty() {
+            self.toast("Enter an image path.", ToastKind::Warn);
+            return;
+        }
+        let mode = OCR_MODES[self.analyze_ocr.o_mode_idx % OCR_MODES.len()].to_string();
+        let split = self.analyze_ocr.o_split.value().trim().to_string();
+        let crop = Some(self.analyze_ocr.o_crop.value().trim().to_string())
+            .filter(|s| !s.is_empty());
+        let model = Some(self.analyze_ocr.o_model.value().trim().to_string())
+            .filter(|s| !s.is_empty());
+        let max_tokens = self
+            .analyze_ocr
+            .o_max_tokens
+            .value()
+            .trim()
+            .parse::<u64>()
+            .unwrap_or(4096);
+        let out_opt = Some(self.analyze_ocr.o_out.value().trim().to_string())
+            .filter(|s| !s.is_empty());
+
+        self.analyze_ocr.o_running = true;
+        self.analyze_ocr.o_status = "preparing image...".into();
+        self.analyze_ocr.o_output.clear();
+        self.analyze_ocr.o_stuck = false;
+        self.analyze_ocr.o_saved_path = None;
+        self.analyze_ocr.o_error = None;
+        self.analyze_ocr.o_scroll = 0;
+
+        let api = self.api.clone();
+        let tx = self.event_tx.clone();
+        self.ocr_handle = Some(tokio::spawn(async move {
+            let (otx, mut orx) = mpsc::unbounded_channel::<OcrEvent>();
+            let tx_fwd = tx.clone();
+            let fwd = tokio::spawn(async move {
+                while let Some(ev) = orx.recv().await {
+                    let _ = tx_fwd.send(AppEvent::Ocr(ev));
+                }
+            });
+            let res = ocr::run_ocr_streaming(
+                &api,
+                &image,
+                &mode,
+                if split.is_empty() { "auto" } else { &split },
+                model.as_deref(),
+                crop.as_deref(),
+                max_tokens,
+                out_opt.as_deref(),
+                otx,
+            )
+            .await
+            .map_err(|e| e.to_string());
+            let _ = fwd.await;
+            let _ = tx.send(AppEvent::OcrFinished(res));
+        }));
+    }
+
+    fn start_bench(&mut self) {
+        if self.bench_eval.bench_running {
+            return;
+        }
+        let model = self.bench_eval.bench_model.clone();
+        self.bench_eval.bench_running = true;
+        self.bench_eval.bench_status = format!("Starting benchmark for {model}...");
+        self.bench_eval.bench_results.clear();
+        self.bench_eval.bench_error = None;
+        let api = self.api.clone();
+        let tx = self.event_tx.clone();
+        self.bench_handle = Some(tokio::spawn(async move {
+            let (btx, mut brx) = mpsc::unbounded_channel::<BenchEvent>();
+            let tx_fwd = tx.clone();
+            let fwd = tokio::spawn(async move {
+                while let Some(ev) = brx.recv().await {
+                    let _ = tx_fwd.send(AppEvent::Bench(ev));
+                }
+            });
+            let res = eval::run_bench_streaming(&api, &model, btx)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = fwd.await;
+            let _ = tx.send(AppEvent::BenchFinished(res));
+        }));
+    }
+
+    fn start_eval(&mut self) {
+        if self.bench_eval.eval_running {
+            return;
+        }
+        if self.bench_eval.eval_selected_models.is_empty() {
+            self.toast("Select at least one model for eval.", ToastKind::Warn);
+            return;
+        }
+        let pairs = self.bench_eval.selected_pairs();
+        let what = EVAL_SUITES[self.bench_eval.eval_suite_idx % EVAL_SUITES.len()].to_string();
+        if (what == "all" || what == "translation") && pairs.is_empty() {
+            self.toast("Select at least one translation pair.", ToastKind::Warn);
+            return;
+        }
+        let cfg = EvalConfig {
+            what,
+            models: self.bench_eval.eval_selected_models.clone(),
+            judge: self.bench_eval.eval_judge.clone(),
+            pairs,
+            fast: self.bench_eval.eval_fast,
+            step: self.bench_eval.eval_step,
+            no_run: self.bench_eval.eval_no_run,
+        };
+        let (cancel_tx, cancel_rx) = oneshot::channel();
+        let (step_tx, step_rx) = mpsc::unbounded_channel();
+        self.eval_cancel_tx = Some(cancel_tx);
+        self.eval_step_tx = Some(step_tx);
+        self.bench_eval.eval_running = true;
+        self.bench_eval.eval_status = "starting...".into();
+        self.bench_eval.eval_done = 0;
+        self.bench_eval.eval_total = 0;
+        self.bench_eval.eval_items.clear();
+        self.bench_eval.eval_summary.clear();
+        self.bench_eval.eval_report_path = None;
+        self.bench_eval.eval_error = None;
+        self.bench_eval.eval_scroll = 0;
+        self.bench_eval.eval_step_pause = None;
+
+        let api = self.api.clone();
+        let tx = self.event_tx.clone();
+        self.eval_handle = Some(tokio::spawn(async move {
+            let (etx, mut erx) = mpsc::unbounded_channel::<EvalEvent>();
+            let tx_fwd = tx.clone();
+            let fwd = tokio::spawn(async move {
+                while let Some(ev) = erx.recv().await {
+                    let _ = tx_fwd.send(AppEvent::Eval(ev));
+                }
+            });
+            let res = eval::run_eval_streaming(api, cfg, etx, cancel_rx, step_rx)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = fwd.await;
+            let _ = tx.send(AppEvent::EvalFinished(res));
+        }));
+    }
+
+    pub fn open_model_picker(&mut self, target: ModelPickerTarget) {
+        let mut options: Vec<String> = self
+            .models
+            .installed
+            .iter()
+            .map(|m| m.id.clone())
+            .collect();
+        if options.is_empty() {
+            options.push(self.cfg.default_model());
+        }
+        if matches!(target, ModelPickerTarget::EvalJudge) {
+            options.insert(0, "(self)".into());
+        } else if matches!(target, ModelPickerTarget::AnalyzeModel | ModelPickerTarget::OcrModel) {
+            options.insert(0, "(auto/default)".into());
+        }
+        self.open_modal(Modal::ModelPicker {
+            target,
+            options,
+            selected: 0,
+        });
+    }
+
+    pub fn handle_event(&mut self, ev: AppEvent) {
+        match ev {
+            AppEvent::Key(key) => {
+                if key.kind == KeyEventKind::Press {
+                    self.handle_key(key);
+                }
+            }
+            AppEvent::Resize => {}
+            AppEvent::Tick => {
+                self.tick_count = self.tick_count.wrapping_add(1);
+                if let Some(ref t) = self.toast {
+                    if Instant::now() >= t.expires_at {
+                        self.toast = None;
+                    }
+                }
+                // Check if managed child exited unexpectedly
+                if let Some(ref mut child) = self.server_child {
+                    if let Ok(Some(st)) = child.try_wait() {
+                        let code = st.code();
+                        self.server_child = None;
+                        self.dashboard.server_owned = false;
+                        self.dashboard
+                            .push_log(format!("llama-swap exited (code: {code:?})"));
+                        self.toast(format!("llama-swap exited ({code:?})"), ToastKind::Warn);
+                        self.spawn_status_refresh();
+                    }
+                }
+            }
+            AppEvent::RefreshTick => {
+                self.spawn_status_refresh();
+                if self.logs.sub_view == LogsSubView::Errors && self.logs.errors_watch {
+                    self.spawn_errors_refresh();
+                }
+                if self.logs.sub_view == LogsSubView::History && self.logs.show_follow {
+                    self.spawn_conversations_refresh();
+                }
+            }
+            AppEvent::StatusUpdated(s) => {
+                self.dashboard.status = Some(s);
+            }
+            AppEvent::MonitorUpdated(m) => {
+                self.dashboard.monitor = Some(m);
+            }
+            AppEvent::ServerOutput(line) => {
+                self.dashboard.push_log(line);
+            }
+            AppEvent::InstallProgress(pm) => match pm {
+                ProgressMsg::Log(l) => self.dashboard.push_log(l),
+                ProgressMsg::Warn(w) => self.dashboard.push_log(format!("WARN: {w}")),
+                ProgressMsg::Download {
+                    file,
+                    done_bytes,
+                    total_bytes,
+                    pct,
+                    retry,
+                } => {
+                    self.dashboard.install_progress = Some(DownloadProgress {
+                        file,
+                        done_bytes,
+                        total_bytes,
+                        pct,
+                        retry,
+                    });
+                }
+            },
+            AppEvent::InstallDone(res) => {
+                self.dashboard.install_running = false;
+                self.dashboard.install_progress = None;
+                self.install_handle = None;
+                match res {
+                    Ok(msg) if msg == "__start_after_update__" => {
+                        self.spawn_llama_swap_child();
+                    }
+                    Ok(msg) => {
+                        self.dashboard.push_log(msg.clone());
+                        self.toast(msg, ToastKind::Ok);
+                        self.spawn_status_refresh();
+                        self.spawn_models_refresh(false);
+                    }
+                    Err(e) => {
+                        self.dashboard.push_log(format!("ERR: {e}"));
+                        self.toast(format!("Install error: {e}"), ToastKind::Error);
+                    }
+                }
+            }
+            AppEvent::DiagLoaded(res) => {
+                if let Some(Modal::DiagView {
+                    loading,
+                    releases,
+                    error,
+                    ..
+                }) = self.modal.as_mut()
+                {
+                    *loading = false;
+                    match res {
+                        Ok(r) => *releases = r,
+                        Err(e) => *error = Some(e),
+                    }
+                }
+            }
+            AppEvent::InstalledModelsLoaded { rows, avail_ram_gb } => {
+                self.models.avail_ram_gb = avail_ram_gb;
+                match rows {
+                    Ok(r) => {
+                        if !r.is_empty() && self.chat.model.is_empty() {
+                            self.chat.model = r[0].id.clone();
+                        }
+                        self.models.installed = r;
+                    }
+                    Err(e) => self.toast(format!("Models error: {e}"), ToastKind::Error),
+                }
+            }
+            AppEvent::ModelJobProgress(pm) => match pm {
+                ProgressMsg::Log(l) => self.models.job_status = l,
+                ProgressMsg::Warn(w) => {
+                    self.models.job_status = w.clone();
+                    self.toast(w, ToastKind::Warn);
+                }
+                ProgressMsg::Download {
+                    file,
+                    done_bytes,
+                    total_bytes,
+                    pct,
+                    retry,
+                } => {
+                    self.models.job_progress = Some(DownloadProgress {
+                        file,
+                        done_bytes,
+                        total_bytes,
+                        pct,
+                        retry,
+                    });
+                }
+            },
+            AppEvent::ModelJobDone(res) => {
+                self.models.job_running = false;
+                self.models.job_progress = None;
+                self.model_job_handle = None;
+                match res {
+                    Ok(msg) => {
+                        self.models.job_status = msg.clone();
+                        self.toast(msg, ToastKind::Ok);
+                        self.spawn_models_refresh(false);
+                        self.spawn_status_refresh();
+                    }
+                    Err(e) => {
+                        self.models.job_status = format!("Error: {e}");
+                        self.toast(format!("Download error: {e}"), ToastKind::Error);
+                    }
+                }
+            }
+            AppEvent::CleanupLoaded(report) => {
+                self.models.cleanup = Some(report);
+            }
+            AppEvent::ChatStream(se) => match se {
+                StreamEvent::Status(s) => self.chat.stream_status = s,
+                StreamEvent::PromptProgress {
+                    processed,
+                    total,
+                    cache,
+                    rate_tps,
+                } => {
+                    self.chat.stream_status = format!(
+                        "reading {processed}/{total} ({rate_tps:.0} tok/s, {cache} cached)"
+                    );
+                }
+                StreamEvent::ReasoningDelta(d) => self.chat.live_reasoning.push_str(&d),
+                StreamEvent::ContentDelta(d) => self.chat.live_answer.push_str(&d),
+                StreamEvent::Timings {
+                    predicted_n,
+                    predicted_per_second,
+                    cache_n,
+                    prompt_n,
+                    n_ctx,
+                } => {
+                    self.chat.live_tokens = predicted_n;
+                    self.chat.live_tps = predicted_per_second;
+                    self.chat.live_ctx_used = cache_n + prompt_n + predicted_n;
+                    self.chat.live_ctx_total = n_ctx;
+                }
+            },
+            AppEvent::ChatDone(res) => {
+                self.chat.streaming = false;
+                self.chat_handle = None;
+                let live_r = std::mem::take(&mut self.chat.live_reasoning);
+                let live_a = std::mem::take(&mut self.chat.live_answer);
+                match res {
+                    Ok((ans, reasoning, stats)) => {
+                        if !reasoning.is_empty() {
+                            self.chat.history.push(ChatMessage {
+                                role: ChatRole::Reasoning,
+                                content: reasoning,
+                            });
+                        }
+                        self.chat.history.push(ChatMessage {
+                            role: ChatRole::Assistant,
+                            content: ans.clone(),
+                        });
+                        self.chat
+                            .api_messages
+                            .push(json!({"role": "assistant", "content": ans}));
+                        self.chat.last_stats = Some(stats);
+                    }
+                    Err(e) => {
+                        if !live_r.is_empty() {
+                            self.chat.history.push(ChatMessage {
+                                role: ChatRole::Reasoning,
+                                content: live_r,
+                            });
+                        }
+                        if !live_a.is_empty() {
+                            self.chat.history.push(ChatMessage {
+                                role: ChatRole::Assistant,
+                                content: live_a,
+                            });
+                        }
+                        self.chat.history.push(ChatMessage {
+                            role: ChatRole::Error,
+                            content: e,
+                        });
+                        self.chat.api_messages.pop();
+                    }
+                }
+            }
+            AppEvent::WatchItem(entry) => {
+                if self.logs.watch_entries.len() >= 500 {
+                    self.logs.watch_entries.remove(0);
+                    if self.logs.watch_selected > 0 {
+                        self.logs.watch_selected -= 1;
+                    }
+                }
+                self.logs.watch_entries.push(entry);
+                if !self.logs.watch_paused {
+                    self.logs.watch_selected = self.logs.watch_entries.len().saturating_sub(1);
+                }
+            }
+            AppEvent::ErrorsLoaded(res) => match res {
+                Ok(errs) => {
+                    self.logs.errors = errs;
+                    self.logs.errors_msg = None;
+                }
+                Err(e) => {
+                    self.logs.errors_msg = Some(e);
+                }
+            },
+            AppEvent::ConversationsLoaded(res) => match res {
+                Ok(rows) => {
+                    let prev_len = self.logs.conversations.len();
+                    self.logs.conv_error = None;
+                    self.logs.conversations = rows;
+                    if self.logs.show_follow && self.logs.conversations.len() > prev_len {
+                        self.logs.conv_selected = self.logs.conversations.len().saturating_sub(1);
+                        if let Some(last) = self.logs.conversations.last() {
+                            self.spawn_conversation_detail(last.raw.clone());
+                        }
+                    } else if self.logs.conv_detail.is_none() {
+                        if let Some(last) = self.logs.conversations.last() {
+                            self.logs.conv_selected = self.logs.conversations.len() - 1;
+                            self.spawn_conversation_detail(last.raw.clone());
+                        }
+                    }
+                }
+                Err(e) => {
+                    self.logs.conv_error = Some(e);
+                }
+            },
+            AppEvent::ConversationDetailLoaded(detail) => {
+                self.logs.conv_detail = Some(detail);
+                self.logs.detail_scroll = 0;
+            }
+            AppEvent::Analyze(ev) => match ev {
+                AnalyzeEvent::Notice(n) => self.analyze_ocr.a_status = n,
+                AnalyzeEvent::Stream(se) => match se {
+                    StreamEvent::Status(s) => self.analyze_ocr.a_status = s,
+                    StreamEvent::PromptProgress { processed, total, .. } => {
+                        self.analyze_ocr.a_status = format!("reading {processed}/{total}");
+                    }
+                    StreamEvent::ReasoningDelta(d) => self.analyze_ocr.a_reasoning.push_str(&d),
+                    StreamEvent::ContentDelta(d) => self.analyze_ocr.a_output.push_str(&d),
+                    StreamEvent::Timings { predicted_n, predicted_per_second, .. } => {
+                        self.analyze_ocr.a_status =
+                            format!("{predicted_n} tok @ {predicted_per_second:.1} tok/s");
+                    }
+                },
+                AnalyzeEvent::Done { stats, saved_path } => {
+                    self.analyze_ocr.a_summary = format_summary_plain(&stats, false);
+                    self.analyze_ocr.a_saved_path = Some(saved_path.display().to_string());
+                }
+            },
+            AppEvent::AnalyzeFinished(res) => {
+                self.analyze_ocr.a_running = false;
+                self.analyze_handle = None;
+                match res {
+                    Ok(()) => self.toast("Analysis complete.", ToastKind::Ok),
+                    Err(e) => {
+                        self.analyze_ocr.a_error = Some(e.clone());
+                        self.toast(format!("Analyze error: {e}"), ToastKind::Error);
+                    }
+                }
+            }
+            AppEvent::Ocr(ev) => match ev {
+                OcrEvent::Notice(n) => self.analyze_ocr.o_status = n,
+                OcrEvent::ColumnStart { index, total } => {
+                    if total > 1 {
+                        self.analyze_ocr
+                            .o_output
+                            .push_str(&format!("\n% --- column {index} ---\n"));
+                    }
+                }
+                OcrEvent::Stream(se) => match se {
+                    StreamEvent::Status(s) => self.analyze_ocr.o_status = s,
+                    StreamEvent::ContentDelta(d) => self.analyze_ocr.o_output.push_str(&d),
+                    StreamEvent::Timings { predicted_n, predicted_per_second, .. } => {
+                        self.analyze_ocr.o_status =
+                            format!("{predicted_n} tok @ {predicted_per_second:.1} tok/s");
+                    }
+                    _ => {}
+                },
+                OcrEvent::ColumnDone { stats, .. } => {
+                    self.analyze_ocr
+                        .o_output
+                        .push_str(&format!("\n{}\n", format_summary_plain(&stats, true)));
+                }
+                OcrEvent::Done {
+                    stuck, saved_path, ..
+                } => {
+                    self.analyze_ocr.o_stuck = stuck;
+                    self.analyze_ocr.o_saved_path = saved_path;
+                }
+            },
+            AppEvent::OcrFinished(res) => {
+                self.analyze_ocr.o_running = false;
+                self.ocr_handle = None;
+                match res {
+                    Ok(()) => self.toast("OCR complete.", ToastKind::Ok),
+                    Err(e) => {
+                        self.analyze_ocr.o_error = Some(e.clone());
+                        self.toast(format!("OCR error: {e}"), ToastKind::Error);
+                    }
+                }
+            }
+            AppEvent::Bench(ev) => match ev {
+                BenchEvent::Status(s) => self.bench_eval.bench_status = s,
+                BenchEvent::RunDone(r) => self.bench_eval.bench_results.push(r),
+            },
+            AppEvent::BenchFinished(res) => {
+                self.bench_eval.bench_running = false;
+                self.bench_handle = None;
+                match res {
+                    Ok(()) => self.toast("Benchmark complete.", ToastKind::Ok),
+                    Err(e) => {
+                        self.bench_eval.bench_error = Some(e.clone());
+                        self.toast(format!("Bench error: {e}"), ToastKind::Error);
+                    }
+                }
+            }
+            AppEvent::Eval(ev) => match ev {
+                EvalEvent::Started {
+                    total, report_path, ..
+                } => {
+                    self.bench_eval.eval_total = total;
+                    self.bench_eval.eval_report_path = Some(report_path.display().to_string());
+                }
+                EvalEvent::Status(s) => self.bench_eval.eval_status = s,
+                EvalEvent::ItemDone {
+                    index,
+                    total,
+                    row,
+                    summary,
+                } => {
+                    self.bench_eval.eval_done = index;
+                    self.bench_eval.eval_total = total;
+                    self.bench_eval.eval_items.push(row);
+                    self.bench_eval.eval_summary = summary;
+                }
+                EvalEvent::StepPause {
+                    index,
+                    total,
+                    name,
+                    output_preview,
+                    test_log,
+                } => {
+                    self.bench_eval.eval_step_pause = Some(StepPauseState {
+                        index,
+                        total,
+                        name,
+                        output_preview,
+                        test_log,
+                    });
+                }
+                EvalEvent::BackTranslationStart { count } => {
+                    self.bench_eval.eval_status = format!("back-translating {count} items...");
+                }
+                EvalEvent::BackTranslationUpdate {
+                    done,
+                    total,
+                    model,
+                    name,
+                    score,
+                    summary,
+                } => {
+                    let sc = score.map(|s| format!("{s:.1}")).unwrap_or_else(|| "err".into());
+                    self.bench_eval.eval_status = format!("back-tr [{done}/{total}] {model} {name}: {sc}");
+                    self.bench_eval.eval_summary = summary;
+                }
+                EvalEvent::Finished {
+                    report_path,
+                    summary,
+                    cancelled,
+                    ..
+                } => {
+                    self.bench_eval.eval_summary = summary;
+                    self.bench_eval.eval_report_path = Some(report_path.display().to_string());
+                    self.bench_eval.eval_step_pause = None;
+                    let msg = if cancelled {
+                        format!("Eval stopped; report written: {}", report_path.display())
+                    } else {
+                        format!("Eval done; report: {}", report_path.display())
+                    };
+                    self.toast(msg, if cancelled { ToastKind::Warn } else { ToastKind::Ok });
+                }
+            },
+            AppEvent::EvalFinished(res) => {
+                self.bench_eval.eval_running = false;
+                self.bench_eval.eval_step_pause = None;
+                self.eval_cancel_tx = None;
+                self.eval_step_tx = None;
+                self.eval_handle = None;
+                if let Err(e) = res {
+                    self.bench_eval.eval_error = Some(e.clone());
+                    self.toast(format!("Eval error: {e}"), ToastKind::Error);
+                }
+            }
+        }
+    }
+
+    pub fn handle_key(&mut self, key: KeyEvent) {
+        // Ctrl+C always triggers immediate clean shutdown
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('c') {
+            self.should_quit = true;
+            return;
+        }
+
+        match self.mode {
+            InputMode::Modal => self.handle_modal_key(key),
+            InputMode::Editing => self.handle_editing_key(key),
+            InputMode::Normal => self.handle_normal_key(key),
+        }
+    }
+
+    fn handle_modal_key(&mut self, key: KeyEvent) {
+        let Some(modal) = self.modal.take() else {
+            self.mode = InputMode::Normal;
+            return;
+        };
+        match modal {
+            Modal::Help => {
+                if matches!(key.code, KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') | KeyCode::Enter) {
+                    self.mode = InputMode::Normal;
+                } else {
+                    self.modal = Some(Modal::Help);
+                }
+            }
+            Modal::Confirm {
+                title,
+                message,
+                action,
+                alt_label,
+                alt_action,
+            } => match key.code {
+                KeyCode::Esc | KeyCode::Char('n') | KeyCode::Char('N') => {
+                    self.mode = InputMode::Normal;
+                }
+                KeyCode::Char('a') | KeyCode::Char('A') => {
+                    self.mode = InputMode::Normal;
+                    if let Some(act) = alt_action {
+                        self.execute_gpu_action(act);
+                    }
+                }
+                KeyCode::Enter | KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    self.mode = InputMode::Normal;
+                    match action {
+                        ConfirmAction::QuitApp => self.should_quit = true,
+                        ConfirmAction::SuspendForGpuOn(act) => {
+                            self.suspend_request = Some(act);
+                        }
+                        ConfirmAction::KeyOff => match config::apply_key_action(&self.cfg, "off") {
+                            Ok(r) => {
+                                self.settings.last_message = Some(r.message.clone());
+                                self.toast(r.message, ToastKind::Warn);
+                                self.spawn_status_refresh();
+                            }
+                            Err(e) => self.toast(format!("{e}"), ToastKind::Error),
+                        },
+                        ConfirmAction::KeyNew => match config::apply_key_action(&self.cfg, "new") {
+                            Ok(r) => {
+                                self.settings.last_message = Some(r.message.clone());
+                                self.toast("API key rotated.", ToastKind::Ok);
+                                self.spawn_status_refresh();
+                            }
+                            Err(e) => self.toast(format!("{e}"), ToastKind::Error),
+                        },
+                    }
+                }
+                _ => {
+                    self.modal = Some(Modal::Confirm {
+                        title,
+                        message,
+                        action,
+                        alt_label,
+                        alt_action,
+                    });
+                }
+            },
+            Modal::CtxEdit {
+                model_id,
+                mut input,
+                error: _,
+            } => match key.code {
+                KeyCode::Esc => {
+                    self.mode = InputMode::Normal;
+                }
+                KeyCode::Enter => {
+                    let s = input.value().trim().to_string();
+                    let parsed = if s == "default" {
+                        Ok(None)
+                    } else if let Ok(n) = s.parse::<u64>() {
+                        if n >= 2048 {
+                            Ok(Some(n))
+                        } else {
+                            Err("Must be >= 2048 or 'default'.".to_string())
+                        }
+                    } else {
+                        Err("Enter an integer >= 2048 or 'default'.".to_string())
+                    };
+                    match parsed {
+                        Ok(sz) => match config::set_ctx(&self.cfg, &model_id, sz) {
+                            Ok(applied) => {
+                                self.mode = InputMode::Normal;
+                                self.toast(
+                                    format!("{model_id}: context {applied}. Restart server to apply."),
+                                    ToastKind::Ok,
+                                );
+                                self.spawn_models_refresh(false);
+                            }
+                            Err(e) => {
+                                self.modal = Some(Modal::CtxEdit {
+                                    model_id,
+                                    input,
+                                    error: Some(e.to_string()),
+                                });
+                            }
+                        },
+                        Err(e) => {
+                            self.modal = Some(Modal::CtxEdit {
+                                model_id,
+                                input,
+                                error: Some(e),
+                            });
+                        }
+                    }
+                }
+                KeyCode::Backspace => {
+                    input.backspace();
+                    self.modal = Some(Modal::CtxEdit { model_id, input, error: None });
+                }
+                KeyCode::Delete => {
+                    input.delete();
+                    self.modal = Some(Modal::CtxEdit { model_id, input, error: None });
+                }
+                KeyCode::Left => {
+                    input.move_left();
+                    self.modal = Some(Modal::CtxEdit { model_id, input, error: None });
+                }
+                KeyCode::Right => {
+                    input.move_right();
+                    self.modal = Some(Modal::CtxEdit { model_id, input, error: None });
+                }
+                KeyCode::Char(c) => {
+                    input.insert_char(c);
+                    self.modal = Some(Modal::CtxEdit { model_id, input, error: None });
+                }
+                _ => {
+                    self.modal = Some(Modal::CtxEdit { model_id, input, error: None });
+                }
+            },
+            Modal::DiagView {
+                loading,
+                releases,
+                error,
+                mut scroll,
+            } => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => self.mode = InputMode::Normal,
+                KeyCode::Down | KeyCode::Char('j') => {
+                    scroll = scroll.saturating_add(1);
+                    self.modal = Some(Modal::DiagView { loading, releases, error, scroll });
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    scroll = scroll.saturating_sub(1);
+                    self.modal = Some(Modal::DiagView { loading, releases, error, scroll });
+                }
+                _ => {
+                    self.modal = Some(Modal::DiagView { loading, releases, error, scroll });
+                }
+            },
+            Modal::ModelPicker {
+                target,
+                options,
+                mut selected,
+            } => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => self.mode = InputMode::Normal,
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if !options.is_empty() {
+                        selected = (selected + 1) % options.len();
+                    }
+                    self.modal = Some(Modal::ModelPicker { target, options, selected });
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    if !options.is_empty() {
+                        selected = if selected == 0 { options.len() - 1 } else { selected - 1 };
+                    }
+                    self.modal = Some(Modal::ModelPicker { target, options, selected });
+                }
+                KeyCode::Enter => {
+                    self.mode = InputMode::Normal;
+                    if let Some(choice) = options.get(selected) {
+                        match target {
+                            ModelPickerTarget::ChatModel => {
+                                self.chat.model = choice.clone();
+                                self.toast(format!("Chat model: {choice}"), ToastKind::Info);
+                            }
+                            ModelPickerTarget::AnalyzeModel => {
+                                let v = if choice.starts_with('(') { "" } else { choice.as_str() };
+                                self.analyze_ocr.a_model.set_value(v);
+                            }
+                            ModelPickerTarget::OcrModel => {
+                                let v = if choice.starts_with('(') { "" } else { choice.as_str() };
+                                self.analyze_ocr.o_model.set_value(v);
+                            }
+                            ModelPickerTarget::BenchModel => {
+                                self.bench_eval.bench_model = choice.clone();
+                            }
+                            ModelPickerTarget::EvalJudge => {
+                                self.bench_eval.eval_judge = if choice.starts_with('(') {
+                                    None
+                                } else {
+                                    Some(choice.clone())
+                                };
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    self.modal = Some(Modal::ModelPicker { target, options, selected });
+                }
+            },
+            Modal::RenameCommands { commands, mut scroll } => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => self.mode = InputMode::Normal,
+                KeyCode::Down | KeyCode::Char('j') => {
+                    scroll = scroll.saturating_add(1);
+                    self.modal = Some(Modal::RenameCommands { commands, scroll });
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    scroll = scroll.saturating_sub(1);
+                    self.modal = Some(Modal::RenameCommands { commands, scroll });
+                }
+                _ => {
+                    self.modal = Some(Modal::RenameCommands { commands, scroll });
+                }
+            },
+        }
+    }
+
+    fn handle_editing_key(&mut self, key: KeyEvent) {
+        if key.code == KeyCode::Esc {
+            if self.tab == Tab::Chat && self.chat.streaming {
+                if let Some(h) = self.chat_handle.take() {
+                    h.abort();
+                }
+                self.chat.streaming = false;
+                self.chat.api_messages.pop();
+                self.chat.history.push(ChatMessage {
+                    role: ChatRole::Notice,
+                    content: "(stream cancelled)".into(),
+                });
+                return;
+            }
+            if self.tab == Tab::Models {
+                self.models.filtering = false;
+            }
+            self.mode = InputMode::Normal;
+            return;
+        }
+
+        match self.tab {
+            Tab::Models => match key.code {
+                KeyCode::Enter => {
+                    self.models.filtering = false;
+                    self.mode = InputMode::Normal;
+                }
+                KeyCode::Backspace => {
+                    self.models.catalog_filter.backspace();
+                    self.models.catalog_sel = 0;
+                }
+                KeyCode::Delete => self.models.catalog_filter.delete(),
+                KeyCode::Left => self.models.catalog_filter.move_left(),
+                KeyCode::Right => self.models.catalog_filter.move_right(),
+                KeyCode::Home => self.models.catalog_filter.home(),
+                KeyCode::End => self.models.catalog_filter.end(),
+                KeyCode::Char(c) => {
+                    self.models.catalog_filter.insert_char(c);
+                    self.models.catalog_sel = 0;
+                }
+                _ => {}
+            },
+            Tab::Chat => {
+                if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('l') {
+                    self.chat.reset();
+                    return;
+                }
+                match key.code {
+                    KeyCode::Enter => {
+                        if key.modifiers.contains(KeyModifiers::SHIFT)
+                            || key.modifiers.contains(KeyModifiers::ALT)
+                        {
+                            self.chat.input.insert_newline();
+                        } else {
+                            self.send_chat_input();
+                        }
+                    }
+                    KeyCode::Backspace => self.chat.input.backspace(),
+                    KeyCode::Delete => self.chat.input.delete(),
+                    KeyCode::Left => self.chat.input.move_left(),
+                    KeyCode::Right => self.chat.input.move_right(),
+                    KeyCode::Home => self.chat.input.home(),
+                    KeyCode::End => self.chat.input.end(),
+                    KeyCode::Char(c) => self.chat.input.insert_char(c),
+                    _ => {}
+                }
+            }
+            Tab::AnalyzeOcr => match key.code {
+                KeyCode::Enter => self.mode = InputMode::Normal,
+                KeyCode::Backspace => {
+                    if let Some(ti) = self.analyze_ocr.active_text_input_mut() {
+                        ti.backspace();
+                    }
+                }
+                KeyCode::Delete => {
+                    if let Some(ti) = self.analyze_ocr.active_text_input_mut() {
+                        ti.delete();
+                    }
+                }
+                KeyCode::Left => {
+                    if let Some(ti) = self.analyze_ocr.active_text_input_mut() {
+                        ti.move_left();
+                    }
+                }
+                KeyCode::Right => {
+                    if let Some(ti) = self.analyze_ocr.active_text_input_mut() {
+                        ti.move_right();
+                    }
+                }
+                KeyCode::Home => {
+                    if let Some(ti) = self.analyze_ocr.active_text_input_mut() {
+                        ti.home();
+                    }
+                }
+                KeyCode::End => {
+                    if let Some(ti) = self.analyze_ocr.active_text_input_mut() {
+                        ti.end();
+                    }
+                }
+                KeyCode::Char(c) => {
+                    if let Some(ti) = self.analyze_ocr.active_text_input_mut() {
+                        ti.insert_char(c);
+                    }
+                }
+                _ => {}
+            },
+            _ => {
+                self.mode = InputMode::Normal;
+            }
+        }
+    }
+
+    fn handle_normal_key(&mut self, key: KeyEvent) {
+        // Global tab shortcuts
+        match key.code {
+            KeyCode::Char('1') => { self.tab = Tab::Dashboard; return; }
+            KeyCode::Char('2') => { self.tab = Tab::Models; return; }
+            KeyCode::Char('3') => { self.tab = Tab::Chat; return; }
+            KeyCode::Char('4') => { self.tab = Tab::Logs; return; }
+            KeyCode::Char('5') => { self.tab = Tab::AnalyzeOcr; return; }
+            KeyCode::Char('6') => { self.tab = Tab::BenchEval; return; }
+            KeyCode::Char('7') => { self.tab = Tab::Settings; return; }
+            KeyCode::Tab => { self.tab = self.tab.next(); return; }
+            KeyCode::BackTab => { self.tab = self.tab.prev(); return; }
+            KeyCode::Char('?') => { self.open_modal(Modal::Help); return; }
+            KeyCode::Char('q') => {
+                if self.has_active_work() {
+                    self.open_modal(Modal::Confirm {
+                        title: "Quit llm tui".into(),
+                        message: "A TUI-managed server or background job is still running. Stop it and quit?".into(),
+                        action: ConfirmAction::QuitApp,
+                        alt_label: None,
+                        alt_action: None,
+                    });
+                } else {
+                    self.should_quit = true;
+                }
+                return;
+            }
+            _ => {}
+        }
+
+        match self.tab {
+            Tab::Dashboard => self.handle_dashboard_key(key),
+            Tab::Models => self.handle_models_key(key),
+            Tab::Chat => self.handle_chat_key(key),
+            Tab::Logs => self.handle_logs_key(key),
+            Tab::AnalyzeOcr => self.handle_analyze_ocr_key(key),
+            Tab::BenchEval => self.handle_bench_eval_key(key),
+            Tab::Settings => self.handle_settings_key(key),
+        }
+    }
+
+    fn handle_dashboard_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Char('s') => self.request_gpu_action(PendingGpuAction::StartServer { update: false }),
+            KeyCode::Char('S') => self.request_gpu_action(PendingGpuAction::StartServer { update: true }),
+            KeyCode::Char('x') => {
+                if self.has_owned_server() {
+                    if let Some(ref mut child) = self.server_child {
+                        if let Some(pid) = child.id() {
+                            unsafe { libc::kill(pid as i32, libc::SIGTERM); }
+                        }
+                    }
+                    self.dashboard.push_log("Sending SIGTERM to llama-swap...".into());
+                    self.toast("Stopping llama-swap...", ToastKind::Info);
+                } else {
+                    self.toast("No TUI-owned server to stop.", ToastKind::Info);
+                }
+            }
+            KeyCode::Char('I') => self.request_gpu_action(PendingGpuAction::Install { update: false }),
+            KeyCode::Char('u') => self.request_gpu_action(PendingGpuAction::Install { update: true }),
+            KeyCode::Char('d') => self.spawn_diag(),
+            KeyCode::Char('l') => self.dashboard.show_logs = !self.dashboard.show_logs,
+            KeyCode::Char('r') => {
+                self.spawn_status_refresh();
+                self.toast("Refreshed status.", ToastKind::Info);
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.dashboard.scroll = self.dashboard.scroll.saturating_add(1);
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.dashboard.scroll = self.dashboard.scroll.saturating_sub(1);
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_models_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Left | KeyCode::Char('h') => {
+                self.models.sub_view = self.models.sub_view.prev();
+                return;
+            }
+            KeyCode::Right | KeyCode::Char('l') => {
+                self.models.sub_view = self.models.sub_view.next();
+                return;
+            }
+            KeyCode::Char('X') => {
+                if let Some(h) = self.model_job_handle.take() {
+                    h.abort();
+                    self.models.job_running = false;
+                    self.models.job_progress = None;
+                    self.models.job_status = "Cancelled.".into();
+                    self.toast("Download cancelled.", ToastKind::Warn);
+                }
+                return;
+            }
+            _ => {}
+        }
+
+        match self.models.sub_view {
+            ModelsSubView::Installed => match key.code {
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if !self.models.installed.is_empty() {
+                        self.models.installed_sel =
+                            (self.models.installed_sel + 1).min(self.models.installed.len() - 1);
+                    }
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.models.installed_sel = self.models.installed_sel.saturating_sub(1);
+                }
+                KeyCode::Char('d') => {
+                    if let Some(m) = self.models.installed.get(self.models.installed_sel) {
+                        let id = m.id.clone();
+                        match config::set_default_model(&self.cfg, &id) {
+                            Ok(()) => {
+                                self.toast(format!("Default model: {id}"), ToastKind::Ok);
+                                self.spawn_models_refresh(false);
+                                self.spawn_status_refresh();
+                            }
+                            Err(e) => self.toast(format!("{e}"), ToastKind::Error),
+                        }
+                    }
+                }
+                KeyCode::Char('c') => {
+                    if let Some(m) = self.models.installed.get(self.models.installed_sel) {
+                        self.open_modal(Modal::CtxEdit {
+                            model_id: m.id.clone(),
+                            input: TextInput::new(m.ctx_size.to_string()),
+                            error: None,
+                        });
+                    }
+                }
+                KeyCode::Char('v') => {
+                    if let Some(m) = self.models.installed.get(self.models.installed_sel) {
+                        if let Some(cat_name) = m.catalog_mmproj {
+                            self.start_mmproj_download(cat_name.to_string());
+                        } else {
+                            self.toast("No missing catalog vision part for this model.", ToastKind::Info);
+                        }
+                    }
+                }
+                KeyCode::Char('r') => {
+                    self.spawn_models_refresh(true);
+                    self.toast("Rescanned models & regenerated config.yaml.", ToastKind::Ok);
+                }
+                _ => {}
+            },
+            ModelsSubView::Catalog => {
+                let indices = self.models.filtered_catalog_indices();
+                match key.code {
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        if !indices.is_empty() {
+                            self.models.catalog_sel =
+                                (self.models.catalog_sel + 1).min(indices.len() - 1);
+                        }
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        self.models.catalog_sel = self.models.catalog_sel.saturating_sub(1);
+                    }
+                    KeyCode::Char('/') => {
+                        self.models.filtering = true;
+                        self.mode = InputMode::Editing;
+                    }
+                    KeyCode::Char('v') => {
+                        self.models.catalog_vision = !self.models.catalog_vision;
+                    }
+                    KeyCode::Enter | KeyCode::Char('a') => {
+                        if let Some(&idx) = indices.get(self.models.catalog_sel) {
+                            let entry = &CATALOG[idx];
+                            let vis = self.models.catalog_vision && !entry.mmproj.is_empty();
+                            self.start_model_download(entry.name.to_string(), vis);
+                        }
+                    }
+                    KeyCode::Char('4') => {
+                        self.start_model_download("qwen3.5-4b".into(), false);
+                    }
+                    _ => {}
+                }
+            }
+            ModelsSubView::Cleanup => match key.code {
+                KeyCode::Down | KeyCode::Char('j') => {
+                    self.models.cleanup_scroll = self.models.cleanup_scroll.saturating_add(1);
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.models.cleanup_scroll = self.models.cleanup_scroll.saturating_sub(1);
+                }
+                KeyCode::Char('r') => {
+                    self.spawn_cleanup_scan();
+                    self.toast("Rescanning models directory...", ToastKind::Info);
+                }
+                KeyCode::Char('m') => {
+                    let cmds = self
+                        .models
+                        .cleanup
+                        .as_ref()
+                        .map(|c| c.rename_commands.clone())
+                        .unwrap_or_default();
+                    self.open_modal(Modal::RenameCommands { commands: cmds, scroll: 0 });
+                }
+                _ => {}
+            },
+        }
+    }
+
+    fn handle_chat_key(&mut self, key: KeyEvent) {
+        if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('l') {
+            self.chat.reset();
+            return;
+        }
+        match key.code {
+            KeyCode::Char('i') | KeyCode::Enter => {
+                self.mode = InputMode::Editing;
+            }
+            KeyCode::Char('m') => self.open_model_picker(ModelPickerTarget::ChatModel),
+            KeyCode::Char('t') => {
+                self.chat.fast = !self.chat.fast;
+                self.toast(
+                    if self.chat.fast { "Thinking off (:fast)" } else { "Thinking on" },
+                    ToastKind::Info,
+                );
+            }
+            KeyCode::Char('R') => {
+                self.chat.show_reasoning = !self.chat.show_reasoning;
+            }
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.chat.scroll_from_bottom = self.chat.scroll_from_bottom.saturating_add(2);
+            }
+            KeyCode::Down | KeyCode::Char('j') => {
+                self.chat.scroll_from_bottom = self.chat.scroll_from_bottom.saturating_sub(2);
+            }
+            KeyCode::Esc => {
+                if self.chat.streaming {
+                    if let Some(h) = self.chat_handle.take() {
+                        h.abort();
+                    }
+                    self.chat.streaming = false;
+                    self.chat.api_messages.pop();
+                    self.chat.history.push(ChatMessage {
+                        role: ChatRole::Notice,
+                        content: "(stream cancelled)".into(),
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn handle_logs_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Char('w') => { self.logs.sub_view = LogsSubView::Watch; return; }
+            KeyCode::Char('e') => {
+                self.logs.sub_view = LogsSubView::Errors;
+                self.spawn_errors_refresh();
+                return;
+            }
+            KeyCode::Char('h') => {
+                self.logs.sub_view = LogsSubView::History;
+                self.spawn_conversations_refresh();
+                return;
+            }
+            _ => {}
+        }
+        match self.logs.sub_view {
+            LogsSubView::Watch => match key.code {
+                KeyCode::Char('p') => self.logs.watch_paused = !self.logs.watch_paused,
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if !self.logs.watch_entries.is_empty() {
+                        self.logs.watch_selected =
+                            (self.logs.watch_selected + 1).min(self.logs.watch_entries.len() - 1);
+                    }
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.logs.watch_selected = self.logs.watch_selected.saturating_sub(1);
+                }
+                KeyCode::Enter => {
+                    if let Some(entry) = self.logs.watch_entries.get(self.logs.watch_selected) {
+                        if let Some(rid) = entry.request_id {
+                            self.logs.sub_view = LogsSubView::History;
+                            if let Some(pos) = self.logs.conversations.iter().position(|c| c.id == rid) {
+                                self.logs.conv_selected = pos;
+                                let raw = self.logs.conversations[pos].raw.clone();
+                                self.spawn_conversation_detail(raw);
+                            } else {
+                                self.spawn_conversations_refresh();
+                            }
+                        }
+                    }
+                }
+                _ => {}
+            },
+            LogsSubView::Errors => match key.code {
+                KeyCode::Char('+') | KeyCode::Char('=') => {
+                    self.logs.errors_last = (self.logs.errors_last + 5).min(200);
+                    self.spawn_errors_refresh();
+                }
+                KeyCode::Char('-') => {
+                    self.logs.errors_last = self.logs.errors_last.saturating_sub(5).max(5);
+                    self.spawn_errors_refresh();
+                }
+                KeyCode::Char('W') => {
+                    self.logs.errors_watch = !self.logs.errors_watch;
+                }
+                KeyCode::Char('r') => self.spawn_errors_refresh(),
+                KeyCode::Down | KeyCode::Char('j') => {
+                    self.logs.errors_scroll = self.logs.errors_scroll.saturating_add(2);
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.logs.errors_scroll = self.logs.errors_scroll.saturating_sub(2);
+                }
+                _ => {}
+            },
+            LogsSubView::History => match key.code {
+                KeyCode::Char(' ') => self.logs.detail_focus = !self.logs.detail_focus,
+                KeyCode::Char('F') => self.logs.show_follow = !self.logs.show_follow,
+                KeyCode::Char('H') => self.logs.show_history = !self.logs.show_history,
+                KeyCode::Char('R') => self.logs.show_reasoning = !self.logs.show_reasoning,
+                KeyCode::Char('r') => self.spawn_conversations_refresh(),
+                KeyCode::Char('g') => {
+                    if self.logs.detail_focus {
+                        self.logs.detail_scroll = 0;
+                    } else if !self.logs.conversations.is_empty() {
+                        self.logs.conv_selected = 0;
+                        let raw = self.logs.conversations[0].raw.clone();
+                        self.spawn_conversation_detail(raw);
+                    }
+                }
+                KeyCode::Char('G') => {
+                    if !self.logs.conversations.is_empty() {
+                        self.logs.conv_selected = self.logs.conversations.len() - 1;
+                        let raw = self.logs.conversations[self.logs.conv_selected].raw.clone();
+                        self.spawn_conversation_detail(raw);
+                    }
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if self.logs.detail_focus {
+                        self.logs.detail_scroll = self.logs.detail_scroll.saturating_add(2);
+                    } else if !self.logs.conversations.is_empty() {
+                        let next = (self.logs.conv_selected + 1)
+                            .min(self.logs.conversations.len() - 1);
+                        if next != self.logs.conv_selected {
+                            self.logs.conv_selected = next;
+                            let raw = self.logs.conversations[next].raw.clone();
+                            self.spawn_conversation_detail(raw);
+                        }
+                    }
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    if self.logs.detail_focus {
+                        self.logs.detail_scroll = self.logs.detail_scroll.saturating_sub(2);
+                    } else if !self.logs.conversations.is_empty() {
+                        let prev = self.logs.conv_selected.saturating_sub(1);
+                        if prev != self.logs.conv_selected {
+                            self.logs.conv_selected = prev;
+                            let raw = self.logs.conversations[prev].raw.clone();
+                            self.spawn_conversation_detail(raw);
+                        }
+                    }
+                }
+                _ => {}
+            },
+        }
+    }
+
+    fn handle_analyze_ocr_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Char('a') => { self.analyze_ocr.sub_view = AnalyzeOcrSubView::Analyze; return; }
+            KeyCode::Char('o') => { self.analyze_ocr.sub_view = AnalyzeOcrSubView::Ocr; return; }
+            KeyCode::Esc => {
+                match self.analyze_ocr.sub_view {
+                    AnalyzeOcrSubView::Analyze => {
+                        if let Some(h) = self.analyze_handle.take() {
+                            h.abort();
+                            self.analyze_ocr.a_running = false;
+                            self.toast("Analyze cancelled.", ToastKind::Warn);
+                        }
+                    }
+                    AnalyzeOcrSubView::Ocr => {
+                        if let Some(h) = self.ocr_handle.take() {
+                            h.abort();
+                            self.analyze_ocr.o_running = false;
+                            self.toast("OCR cancelled.", ToastKind::Warn);
+                        }
+                    }
+                }
+                return;
+            }
+            _ => {}
+        }
+
+        match self.analyze_ocr.sub_view {
+            AnalyzeOcrSubView::Analyze => match key.code {
+                KeyCode::Down | KeyCode::Char('j') => {
+                    self.analyze_ocr.a_field = (self.analyze_ocr.a_field + 1) % 7;
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.analyze_ocr.a_field = if self.analyze_ocr.a_field == 0 { 6 } else { self.analyze_ocr.a_field - 1 };
+                }
+                KeyCode::Char('J') => self.analyze_ocr.a_scroll = self.analyze_ocr.a_scroll.saturating_add(2),
+                KeyCode::Char('K') => self.analyze_ocr.a_scroll = self.analyze_ocr.a_scroll.saturating_sub(2),
+                KeyCode::Char('R') => self.start_analyze(),
+                KeyCode::Char('m') => self.open_model_picker(ModelPickerTarget::AnalyzeModel),
+                KeyCode::Char(' ') => match self.analyze_ocr.a_field {
+                    1 => {
+                        let cur = self.analyze_ocr.a_lang.value();
+                        let idx = LANG_PRESETS.iter().position(|&p| p == cur).unwrap_or(0);
+                        self.analyze_ocr.a_lang.set_value(LANG_PRESETS[(idx + 1) % LANG_PRESETS.len()]);
+                    }
+                    3 => self.analyze_ocr.a_fast = !self.analyze_ocr.a_fast,
+                    4 => self.analyze_ocr.a_show_thinking = !self.analyze_ocr.a_show_thinking,
+                    _ => {}
+                },
+                KeyCode::Enter | KeyCode::Char('i') => match self.analyze_ocr.a_field {
+                    0 | 1 | 2 | 5 => self.mode = InputMode::Editing,
+                    3 => self.analyze_ocr.a_fast = !self.analyze_ocr.a_fast,
+                    4 => self.analyze_ocr.a_show_thinking = !self.analyze_ocr.a_show_thinking,
+                    6 => self.start_analyze(),
+                    _ => {}
+                },
+                _ => {}
+            },
+            AnalyzeOcrSubView::Ocr => match key.code {
+                KeyCode::Down | KeyCode::Char('j') => {
+                    self.analyze_ocr.o_field = (self.analyze_ocr.o_field + 1) % 8;
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    self.analyze_ocr.o_field = if self.analyze_ocr.o_field == 0 { 7 } else { self.analyze_ocr.o_field - 1 };
+                }
+                KeyCode::Char('J') => self.analyze_ocr.o_scroll = self.analyze_ocr.o_scroll.saturating_add(2),
+                KeyCode::Char('K') => self.analyze_ocr.o_scroll = self.analyze_ocr.o_scroll.saturating_sub(2),
+                KeyCode::Char('R') => self.start_ocr(),
+                KeyCode::Char('m') => self.open_model_picker(ModelPickerTarget::OcrModel),
+                KeyCode::Char(' ') => {
+                    if self.analyze_ocr.o_field == 1 {
+                        self.analyze_ocr.o_mode_idx = (self.analyze_ocr.o_mode_idx + 1) % OCR_MODES.len();
+                    }
+                }
+                KeyCode::Enter | KeyCode::Char('i') => match self.analyze_ocr.o_field {
+                    0 | 2 | 3 | 4 | 5 | 6 => self.mode = InputMode::Editing,
+                    1 => self.analyze_ocr.o_mode_idx = (self.analyze_ocr.o_mode_idx + 1) % OCR_MODES.len(),
+                    7 => self.start_ocr(),
+                    _ => {}
+                },
+                _ => {}
+            },
+        }
+    }
+
+    fn handle_bench_eval_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Char('b') => { self.bench_eval.sub_view = BenchEvalSubView::Bench; return; }
+            KeyCode::Char('e') => { self.bench_eval.sub_view = BenchEvalSubView::Eval; return; }
+            _ => {}
+        }
+
+        match self.bench_eval.sub_view {
+            BenchEvalSubView::Bench => match key.code {
+                KeyCode::Char('m') => self.open_model_picker(ModelPickerTarget::BenchModel),
+                KeyCode::Char('r') | KeyCode::Enter => self.start_bench(),
+                KeyCode::Esc => {
+                    if let Some(h) = self.bench_handle.take() {
+                        h.abort();
+                        self.bench_eval.bench_running = false;
+                        self.toast("Benchmark cancelled.", ToastKind::Warn);
+                    }
+                }
+                _ => {}
+            },
+            BenchEvalSubView::Eval => {
+                // Step pause intercepts Enter / Esc
+                if self.bench_eval.eval_step_pause.is_some() {
+                    match key.code {
+                        KeyCode::Enter => {
+                            self.bench_eval.eval_step_pause = None;
+                            if let Some(ref tx) = self.eval_step_tx {
+                                let _ = tx.send(());
+                            }
+                            return;
+                        }
+                        KeyCode::Esc => {
+                            self.bench_eval.eval_step_pause = None;
+                            if let Some(tx) = self.eval_cancel_tx.take() {
+                                let _ = tx.send(());
+                            }
+                            return;
+                        }
+                        _ => return,
+                    }
+                }
+                match key.code {
+                    KeyCode::Esc => {
+                        if let Some(tx) = self.eval_cancel_tx.take() {
+                            let _ = tx.send(());
+                            self.toast("Stopping eval & writing report...", ToastKind::Warn);
+                        }
+                    }
+                    KeyCode::Char('r') => self.start_eval(),
+                    KeyCode::Char('s') => {
+                        self.bench_eval.eval_suite_idx =
+                            (self.bench_eval.eval_suite_idx + 1) % EVAL_SUITES.len();
+                    }
+                    KeyCode::Char('J') => self.open_model_picker(ModelPickerTarget::EvalJudge),
+                    KeyCode::Char('f') => self.bench_eval.eval_fast = !self.bench_eval.eval_fast,
+                    KeyCode::Char('N') => self.bench_eval.eval_no_run = !self.bench_eval.eval_no_run,
+                    KeyCode::Char('S') => self.bench_eval.eval_step = !self.bench_eval.eval_step,
+                    KeyCode::Char('v') => {
+                        self.bench_eval.eval_config_section =
+                            (self.bench_eval.eval_config_section + 1) % 3;
+                    }
+                    KeyCode::Left | KeyCode::Char('h') => match self.bench_eval.eval_config_section {
+                        1 => {
+                            self.bench_eval.eval_model_cursor =
+                                self.bench_eval.eval_model_cursor.saturating_sub(1);
+                        }
+                        2 => {
+                            self.bench_eval.eval_pair_cursor =
+                                self.bench_eval.eval_pair_cursor.saturating_sub(1);
+                        }
+                        _ => {}
+                    },
+                    KeyCode::Right | KeyCode::Char('l') => match self.bench_eval.eval_config_section {
+                        1 => {
+                            if !self.models.installed.is_empty() {
+                                self.bench_eval.eval_model_cursor =
+                                    (self.bench_eval.eval_model_cursor + 1)
+                                        .min(self.models.installed.len() - 1);
+                            }
+                        }
+                        2 => {
+                            self.bench_eval.eval_pair_cursor =
+                                (self.bench_eval.eval_pair_cursor + 1).min(DEFAULT_PAIRS.len() - 1);
+                        }
+                        _ => {}
+                    },
+                    KeyCode::Char(' ') => match self.bench_eval.eval_config_section {
+                        1 => {
+                            if let Some(m) = self.models.installed.get(self.bench_eval.eval_model_cursor) {
+                                if let Some(pos) =
+                                    self.bench_eval.eval_selected_models.iter().position(|x| x == &m.id)
+                                {
+                                    self.bench_eval.eval_selected_models.remove(pos);
+                                } else {
+                                    self.bench_eval.eval_selected_models.push(m.id.clone());
+                                }
+                            }
+                        }
+                        2 => {
+                            if let Some(b) = self.bench_eval.eval_pairs.get_mut(self.bench_eval.eval_pair_cursor) {
+                                *b = !*b;
+                            }
+                        }
+                        _ => {}
+                    },
+                    KeyCode::Down | KeyCode::Char('j') => {
+                        self.bench_eval.eval_scroll = self.bench_eval.eval_scroll.saturating_add(1);
+                    }
+                    KeyCode::Up | KeyCode::Char('k') => {
+                        self.bench_eval.eval_scroll = self.bench_eval.eval_scroll.saturating_sub(1);
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    fn handle_settings_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Char('v') => self.settings.reveal_key = !self.settings.reveal_key,
+            KeyCode::Char('o') => match config::apply_key_action(&self.cfg, "on") {
+                Ok(r) => {
+                    self.settings.last_message = Some(r.message.clone());
+                    self.toast("API key turned on. Restart server to apply.", ToastKind::Ok);
+                    self.spawn_status_refresh();
+                }
+                Err(e) => self.toast(format!("{e}"), ToastKind::Error),
+            },
+            KeyCode::Char('f') => {
+                self.open_modal(Modal::Confirm {
+                    title: "Turn Off API Key".into(),
+                    message: "Anyone on your network will be able to access the server without a key. Turn off API key?".into(),
+                    action: ConfirmAction::KeyOff,
+                    alt_label: None,
+                    alt_action: None,
+                });
+            }
+            KeyCode::Char('n') => {
+                self.open_modal(Modal::Confirm {
+                    title: "Rotate API Key".into(),
+                    message: "Generating a new key invalidates the old key after restarting llama-swap. Continue?".into(),
+                    action: ConfirmAction::KeyNew,
+                    alt_label: None,
+                    alt_action: None,
+                });
+            }
+            KeyCode::Char('r') => match config::write_config(&self.cfg) {
+                Ok(_) => {
+                    self.settings.last_message =
+                        Some("Regenerated config.yaml and models.txt. Restart llama-swap to apply.".into());
+                    self.toast("Regenerated config.yaml.", ToastKind::Ok);
+                    self.spawn_models_refresh(false);
+                    self.spawn_status_refresh();
+                }
+                Err(e) => self.toast(format!("{e}"), ToastKind::Error),
+            },
+            _ => {}
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::path::PathBuf;
+
+    fn test_app() -> App {
+        let cfg = AppConfig {
+            home_dir: PathBuf::from("/tmp"),
+            llm_home: PathBuf::from("/tmp/llm-test"),
+            models_dir: PathBuf::from("/tmp/llm-test/models"),
+            bin_dir: PathBuf::from("/tmp/llm-test/bin"),
+            lcpp_dir: PathBuf::from("/tmp/llm-test/llama.cpp"),
+            port: 9931,
+            listen_host: "127.0.0.1".into(),
+            listen_addr: "127.0.0.1:9931".into(),
+            key_file: PathBuf::from("/tmp/llm-test/api-key"),
+            nokey_flag: PathBuf::from("/tmp/llm-test/no-key"),
+            ttl: "900".into(),
+            capture_mb: "64".into(),
+            log_level: "warn".into(),
+            unload_nvidia_drm: false,
+        };
+        let api = ApiClient::new(&cfg, None);
+        let (tx, _rx) = mpsc::unbounded_channel();
+        App::new(cfg, api, tx, Tab::Dashboard)
+    }
+
+    fn key(code: KeyCode) -> KeyEvent {
+        KeyEvent::new(code, KeyModifiers::NONE)
+    }
+
+    #[test]
+    fn test_tab_navigation_and_parsing() {
+        assert_eq!(Tab::from_str_name("models"), Some(Tab::Models));
+        assert_eq!(Tab::from_str_name("OCR"), Some(Tab::AnalyzeOcr));
+        assert_eq!(Tab::from_str_name("eval"), Some(Tab::BenchEval));
+        assert_eq!(Tab::from_str_name("nope"), None);
+        assert_eq!(Tab::Dashboard.next(), Tab::Models);
+        assert_eq!(Tab::Dashboard.prev(), Tab::Settings);
+
+        let mut app = test_app();
+        app.handle_key(key(KeyCode::Char('3')));
+        assert_eq!(app.tab, Tab::Chat);
+        app.handle_key(key(KeyCode::Tab));
+        assert_eq!(app.tab, Tab::Logs);
+        app.handle_key(key(KeyCode::BackTab));
+        assert_eq!(app.tab, Tab::Chat);
+    }
+
+    #[test]
+    fn test_editing_mode_gates_global_keys() {
+        let mut app = test_app();
+        app.tab = Tab::Chat;
+        app.handle_key(key(KeyCode::Char('i')));
+        assert_eq!(app.mode, InputMode::Editing);
+
+        for c in ['q', '1', 'j', 'k', '?'] {
+            app.handle_key(key(KeyCode::Char(c)));
+        }
+        assert!(!app.should_quit);
+        assert_eq!(app.tab, Tab::Chat);
+        assert!(app.modal.is_none());
+        assert_eq!(app.chat.input.value(), "q1jk?");
+
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(app.mode, InputMode::Normal);
+    }
+
+    #[test]
+    fn test_modal_gates_quit() {
+        let mut app = test_app();
+        app.handle_key(key(KeyCode::Char('?')));
+        assert_eq!(app.mode, InputMode::Modal);
+        assert!(matches!(app.modal, Some(Modal::Help)));
+        app.handle_key(key(KeyCode::Esc));
+        assert_eq!(app.mode, InputMode::Normal);
+        assert!(app.modal.is_none());
+    }
+
+    #[test]
+    fn test_quit_confirms_when_job_running() {
+        let mut app = test_app();
+        app.models.job_running = true;
+        app.handle_key(key(KeyCode::Char('q')));
+        assert!(!app.should_quit);
+        assert!(matches!(app.modal, Some(Modal::Confirm { .. })));
+        app.handle_key(key(KeyCode::Char('y')));
+        assert!(app.should_quit);
+    }
+}
