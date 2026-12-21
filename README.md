@@ -1,48 +1,163 @@
-# llm (`llm-rs`)
+<div align="center">
 
-Single-binary Rust CLI and Ratatui TUI cockpit for managing local LLMs with `llama.cpp` (CUDA builds) and `llama-swap` on Linux. Replaces the original Bash wrapper and embedded Python scripts with one compiled binary.
+# llama-cockpit
 
-## Documentation
+**A single-binary Rust CLI & full-screen TUI cockpit for running local LLMs on Linux + CUDA.**
 
-- [HOWTO.md](HOWTO.md) — task-oriented guides (setup, LAN access, TUI keybinds, OCR, evals, troubleshooting).
-- [ARCHITECTURE.md](ARCHITECTURE.md) — system design, module map, TUI runtime architecture, config generation, OCR & eval pipelines.
-- [STATUS.md](STATUS.md) — current release state, feature coverage matrix, verification results, and known limitations.
+Manage [`llama.cpp`](https://github.com/ggml-org/llama.cpp) and [`llama-swap`](https://github.com/mostlygeek/llama-swap), download vision-ready models, chat with collapsible reasoning, OCR documents to LaTeX, benchmark speed, run quality evals, and monitor GPU/VRAM headroom — all from one crisp terminal binary.
 
-## Key Features
+[![Rust](https://img.shields.io/badge/built%20with-Rust%202021-orange?logo=rust)](Cargo.toml)
+[![Platform](https://img.shields.io/badge/platform-Linux%20x86__64%20%C2%B7%20CUDA-informational)](#requirements)
+[![TUI](https://img.shields.io/badge/TUI-Ratatui-39c5cf)](#interactive-tui-llm-tui)
+[![License](https://img.shields.io/badge/license-Apache--2.0-green)](LICENSE)
 
-- **22 CLI subcommands** covering install, update, serving, model management, chat, article analysis, image OCR, benchmarking, evaluations, live monitoring, logs/error explanations, conversation inspection, and read-only cleanup.
-- **7-tab Ratatui TUI (`llm tui`)** exposing every CLI subcommand and option in a keyboard-first, responsive dashboard usable down to `80x24`.
-- **32-model curated catalog** with resumable HTTP `Range` downloads, RAM requirement warnings, optional `--vision` (`mmproj`) pairing, and custom context windows.
-- **Vision & OCR pipeline** with EXIF orientation correction, automatic column splitting, repeat-loop detection, and optional `.tex` document output.
-- **Article analysis & streaming chat** with CJK-safe wrapping, reasoning toggling (`:fast` / thinking on), and saved Markdown analyses.
-- **Benchmarking & quality evaluations** measuring prompt-reading/generation speed (`tok/s`) and running coding, chat, and translation (`chrF`) suites with self-contained HTML reports.
-- **Diagnostics & safety** including live GPU/RAM/Disk gauges, `/api/events` request watching, human-readable error explanations with catalog-aware vision fixes, conversation capture inspection, and strictly read-only orphan/duplicate cleanup reports.
+[Quick Start](#quick-start) · [Tour](#tour-of-the-cockpit) · [Features](#features) · [TUI Tabs](#interactive-tui-llm-tui) · [CLI Reference](#cli-reference) · [Docs](#documentation)
 
-## Requirements
+<br>
 
-- **OS:** Linux (`x86_64`)
-- **GPU:** NVIDIA GPU with driver (`nvidia-smi` / `nvidia_uvm`) for CUDA inference
-- **Build:** Rust toolchain (`edition = "2021"`)
-- **Runtime (optional):** `python3` for executing generated unit tests during `llm eval` coding suites (pass `--no-run` to skip code execution); `pdflatex` if compiling `.tex` OCR output
+![llama-cockpit interactive TUI walkthrough](docs/assets/demo.gif)
 
-`llama.cpp` and `llama-swap` release binaries are downloaded automatically into `~/llm` by `llm install`.
+*<sub>Watch the higher-resolution <a href="docs/assets/demo.mp4">demo.mp4</a> · Captured using the real <code>llm tui</code> binary against a local mock <code>llama-swap</code> server with sample data.</sub>*
 
-## Build & Install
+</div>
+
+---
+
+## Why `llama-cockpit`?
+
+Running local models shouldn't mean juggling Docker compose files, fragile Python virtualenvs, hand-edited YAML configs, and five terminal tabs just to see whether a model fits in VRAM.
+
+`llama-cockpit` compiles down to a **single native binary** (`llm`) that gives you:
+
+- **Zero-boilerplate setup** — `llm install` fetches the latest `llama.cpp` CUDA build and `llama-swap`, generates an API key, verifies `nvidia_uvm`, and downloads a ready-to-run default model.
+- **On-demand model switching** — serve multiple GGUFs behind one OpenAI-compatible LAN endpoint (`http://<lan-ip>:9931/v1`) and built-in web UI (`/ui`), with automatic idle unloading.
+- **Keyboard-first cockpit + scriptable CLI** — every single one of the **22 CLI subcommands** lives inside a responsive **7-tab Ratatui TUI** usable all the way down to `80×24`.
+- **Smart defaults, zero lock-in** — auto-pairs `mmproj` vision projectors, Jinja chat templates, Q8_0 KV cache, and family-specific sampling flags, while leaving `~/llm/config.custom.yaml` untouched whenever you want to hand-tune.
+
+---
+
+## Tour of the Cockpit
+
+### 1. Live Telemetry Dashboard
+Monitor server state, `llama.cpp` / `llama-swap` versions, API key status, GPU/RAM/Disk gauges, active slot phase (`READING` / `THINKING` / `WRITING`), live `tok/s`, GPU layer offload, KV cache footprint, and spare VRAM headroom at a glance.
+
+![llama-cockpit Dashboard](docs/assets/dashboard.png)
+
+### 2. Curated 32-Model Catalog & Installed Models
+Browse 32 curated models (Qwen3.5/3.6, Gemma 4, GPT-OSS, Devstral, Phi-4, Hy-MT2, PLaMo-3, Swallow, GLM-OCR, embeddings, and rerankers) with disk size, RAM warnings, and optional `--vision` (`mmproj`) pairing. Resumable HTTP `Range` downloads keep large pulls painless.
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/assets/models.png" alt="Curated 32-model catalog" /></td>
+    <td width="50%"><img src="docs/assets/models-installed.png" alt="Installed models list" /></td>
+  </tr>
+  <tr>
+    <td align="center"><sub><b>Catalog (32 models)</b> — filter with <code>/</code>, toggle <code>--vision</code> with <code>v</code>, download with <code>Enter</code></sub></td>
+    <td align="center"><sub><b>Installed Models</b> — spot <code>vision</code> / <code>+avail</code> projectors, edit ctx with <code>c</code>, set default with <code>d</code></sub></td>
+  </tr>
+</table>
+
+### 3. Streaming Chat with Reasoning Controls
+Chat directly in the terminal with CJK-safe wrapping, live `tok/s` and context-window tracking, collapsible reasoning blocks (`R`), and instant thinking toggle (`t` or `:fast`).
+
+![llama-cockpit Streaming Chat](docs/assets/chat.png)
+
+### 4. Request Inspector & Plain-English Error Explanations
+Inspect live `/api/events` streams, browse full captured conversations in a split pane, and diagnose failures with catalog-aware **Why & Fix** suggestions (such as pointing straight to the exact `llm add <model> --vision` command when an `mmproj` is missing).
+
+<table>
+  <tr>
+    <td width="50%"><img src="docs/assets/logs.png" alt="Request history and detail split pane" /></td>
+    <td width="50%"><img src="docs/assets/logs-errors.png" alt="Plain-English error diagnostics" /></td>
+  </tr>
+  <tr>
+    <td align="center"><sub><b>History &amp; Show</b> — full captured prompts, reasoning, and answers</sub></td>
+    <td align="center"><sub><b>Errors</b> — human-readable Why &amp; Fix hints for failed requests</sub></td>
+  </tr>
+</table>
+
+### 5. Speed Benchmarks & Quality Evaluations
+Run cold + warm 2-pass speed benchmarks (`tok/s` for prompt reading and token generation) or launch coding, chat, and translation (`chrF`) eval suites that save self-contained HTML reports — even when cancelled early.
+
+![llama-cockpit Speed Benchmark](docs/assets/bench.png)
+
+---
+
+## Features
+
+- **Automatic Lifecycle & Serving** — installs/updates `llama.cpp` (CUDA) and `llama-swap` into `~/llm`, manages `nvidia_uvm` safely (with interactive `sudo` prompt inside the TUI), warns about ComfyUI `:8188` or firewall blocks, and manages LAN Bearer API keys.
+- **32-Model Curated Catalog** — resumable HTTP `Range` downloads, RAM requirement warnings, one-flag `--vision` (`mmproj`) pairing, custom per-model context windows (`>= 2048`), and model-family sampling presets.
+- **Streaming Chat & Article Analysis** — CJK-safe wrapping, reasoning toggle (`:fast` / thinking on), slash commands (`/fast`, `/think`, `/reset`, `/stats`), and 6-section Markdown news analyses saved under `~/llm/analyses/`.
+- **Vision & OCR-to-LaTeX Pipeline** — EXIF orientation correction, separable box-blur automatic column splitting, repeat-loop detection, modes for `text`, `formula`, `table`, and `latex`, and standalone `.tex` output wrappers.
+- **Benchmarks & Quality Evals** — 2-pass speed benchmarks plus coding (isolated `python3 -I` runner with rlimits, or `--no-run`), chat, and 8-pair translation (`chrF-β2` + back-translation) suites exporting `results.json` and `report.html`.
+- **Observability & Safety** — live GPU/RAM/Disk gauges, `/api/events` streaming log, captured request inspector, plain-English error classifier, and strictly **read-only** orphan/duplicate GGUF & projector cleanup reports.
+
+---
+
+## Quick Start
+
+### 1. Build & install
 
 ```bash
+git clone https://github.com/alexandre-k/llama-cockpit.git
+cd llama-cockpit
 cargo build --release
 cp target/release/llm ~/.local/bin/llm
 ```
 
-## Quick Start
+*(Ensure `~/.local/bin` is on your `PATH`, or run `cargo install --path .`.)*
+
+### 2. First-time setup
 
 ```bash
-llm install            # download llama.cpp (CUDA), llama-swap, and default Qwen3.5-4B model
-llm start              # start llama-swap + live request watcher (Ctrl+C stops both)
-llm tui                # or open the full-screen interactive dashboard
+llm install            # downloads llama.cpp (CUDA), llama-swap, API key, and default Qwen3.5-4B
 ```
 
-## CLI Usage
+### 3. Launch the cockpit
+
+```bash
+llm tui                # open the full-screen 7-tab interactive dashboard
+```
+
+Or run headless from the CLI:
+
+```bash
+llm start              # start llama-swap + live request watcher (Ctrl+C stops both cleanly)
+llm models             # list installed GGUF models and IDs
+llm chat               # start a streaming terminal chat
+```
+
+### 4. Connect external OpenAI-compatible apps
+
+- **API Base URL:** `http://<lan-ip>:9931/v1` (or `http://127.0.0.1:9931/v1` locally)
+- **Built-in Web UI:** `http://<lan-ip>:9931/ui`
+- **Model IDs:** anything listed by `llm models` (append `:fast` on Qwen3.5/3.6 models to disable thinking)
+- **API Key:** contents of `~/llm/api-key` (`Authorization: Bearer <key>`), or run `llm key off` on a trusted LAN
+
+---
+
+## Interactive TUI (`llm tui`)
+
+Jump straight to any tab with `llm tui --tab dashboard|models|chat|logs|analyze|bench|settings`.
+
+| Tab | View | Key Highlights |
+| --- | --- | --- |
+| `1` | **Dashboard** | Status card, warnings strip, live GPU/RAM/Disk gauges, loaded model telemetry & VRAM headroom, Start/Stop/Install/Update/Diag (`s`/`S`/`x`/`I`/`u`/`d`/`l`/`r`) |
+| `2` | **Models** | `Installed` (`d` default, `c` ctx, `v` missing `mmproj`), `Catalog` (`/` filter, `v` `--vision`, `Enter`/`a` download, `4` `add-4b`), `Cleanup` (read-only + suggested `mv` modal) |
+| `3` | **Chat** | Streaming chat, model picker (`m`), `:fast` toggle (`t`), collapsible reasoning (`R`), CJK-safe wrapping, `Ctrl+L` reset, `/fast` `/think` `/reset` `/stats` |
+| `4` | **Logs** | `w` live Watch (`p` pause, `Enter` inspect `#ID`), `e` Errors (`W` watch, `+/-` limit), `h` History/Show split pane (`Space` focus, `F` follow, `H` history, `R` reasoning) |
+| `5` | **Analyze/OCR** | Streaming article analysis and OCR forms (`text`/`formula`/`table`/`latex`) with column split, crop, repeat-loop warnings, and `.tex` export |
+| `6` | **Bench/Eval** | 2-pass speed benchmark + multi-model/pair quality eval runner with `--judge`, `--fast`, `--no-run`, `--step` pause bar, and graceful cancel that still writes `report.html` |
+| `7` | **Settings** | API key status/reveal/on/off/rotate (with confirmations), effective environment/paths table, and config regeneration (`r`) |
+
+Global keys in `NORMAL` mode: `1`–`7` jump to tab · `Tab` / `Shift+Tab` cycle tabs · `?` help modal · `q` / `Ctrl+C` quit. Inside text inputs and the Chat composer, `EDIT` mode isolates all keys; press `Esc` to return to `NORMAL` mode (or cancel an active stream). See [HOWTO.md](HOWTO.md#7-tui-keybind-cheat-sheet) for the full cheat sheet.
+
+---
+
+## CLI Reference
+
+<details>
+<summary><b>Click to expand all 22 CLI subcommands</b></summary>
 
 ```bash
 llm                          # install llama.cpp + llama-swap (skips existing)
@@ -70,21 +185,10 @@ llm diag                     # inspect recent ggml-org/llama.cpp Linux release a
 llm tui [--tab TAB]          # full-screen interactive Ratatui dashboard covering all commands
 ```
 
-## Interactive TUI (`llm tui`)
+</details>
 
-A keyboard-first, tabbed terminal UI exposing all CLI commands in one dashboard (accepts `--tab dashboard|models|chat|logs|analyze|bench|settings`):
-
-- **1 Dashboard** — status card, warnings strip (ComfyUI `:8188`, firewall, API key, `nvidia_uvm`), live GPU/RAM/Disk gauges, loaded model details & VRAM headroom, Start/Start+update/Stop/Install/Update/Diag/Logs (`s`/`S`/`x`/`I`/`u`/`d`/`l`/`r`).
-- **2 Models** — `Installed` (`d` default, `c` context window, `v` missing `mmproj`, `r` rescan), `Catalog` (`/` filter, `v` `--vision`, `Enter`/`a` download, `4` `add-4b`, `X` cancel), `Cleanup` (read-only report, `m` view suggested `mv` commands, `r` rescan).
-- **3 Chat** — streaming chat with model picker (`m`), `:fast` toggle (`t`), collapsible reasoning (`R`), CJK-safe wrapping, `Ctrl+L` reset, `/fast` `/think` `/reset` `/stats` `exit`.
-- **4 Logs** — `w` live Watch (`p` pause, `Enter` inspect `#ID`), `e` Errors (`W` watch, `+/-` limit, `r` refresh), `h` History/Show (`Space` pane focus, `F` follow, `H` history, `R` reasoning, `g`/`G`).
-- **5 Analyze/OCR** — streaming `analyze` and `ocr` forms with column splitting, repeat-loop warnings, `.tex` wrapper support, and saved output paths.
-- **6 Bench/Eval** — 2-run speed benchmark and full eval runner with multi-select models/pairs, `--judge` picker, `--fast`, `--no-run` safety toggle, `--step` pause bar, and graceful cancel that still writes `results.json` and `report.html`.
-- **7 Settings** — API key status/reveal/on/off/rotate (with confirmation modals), effective environment/paths table, and config regeneration (`r`).
-
-Global keys in `Normal` mode: `1`–`7` jump to tab, `Tab`/`Shift+Tab` cycle tabs, `?` help modal, `q`/`Ctrl+C` quit (confirms if a TUI-owned server or background job is running). Inside text fields and the Chat composer, `Editing` mode isolates all printable keys; press `Esc` to return to `Normal` mode (or cancel an active Chat stream). See [HOWTO.md](HOWTO.md#tui-keybind-cheat-sheet) for the complete keybind reference.
-
-## Environment Variables
+<details>
+<summary><b>Click to expand environment variables</b></summary>
 
 | Variable | Default | Purpose |
 | --- | --- | --- |
@@ -98,13 +202,32 @@ Global keys in `Normal` mode: `1`–`7` jump to tab, `Tab`/`Shift+Tab` cycle tab
 | `LLM_LOGLEVEL` | `warn` | `llama-swap` log level. |
 | `LLM_UNLOAD_NVIDIA_DRM` | unset (`0`) | Opt-in (`1`) for hybrid/Sway setups: runs `sudo modprobe -r nvidia_drm nvidia_modeset` when loading `nvidia_uvm`. |
 
-## Important Notes
+</details>
 
-- **Security:** `llm eval` executes model-generated Python locally via `python3 -I` with basic Unix `rlimit` bounds (10 s CPU, 1 GB address space, 1 MB file size) and a 15 s wall-clock timeout—not a full container or VM sandbox. Pass `--no-run` (or toggle `N` in the TUI) for untrusted outputs.
-- **Hand-tuning:** Copy `~/llm/config.yaml` to `~/llm/config.custom.yaml` to override generated settings; `config.custom.yaml` is never overwritten.
+---
+
+## Requirements
+
+- **OS:** Linux (`x86_64`)
+- **GPU:** NVIDIA GPU with driver (`nvidia-smi` / `nvidia_uvm`) for CUDA inference
+- **Build:** Rust toolchain (`edition = "2021"`)
+- **Runtime (optional):** `python3` for executing generated unit tests during `llm eval` coding suites (pass `--no-run` to skip execution); `pdflatex` if compiling `.tex` OCR output
+
+`llama.cpp` and `llama-swap` release binaries are downloaded automatically into `~/llm` by `llm install`.
+
+## Security & Operational Notes
+
+- **Eval sandbox:** `llm eval` runs model-generated Python locally via `python3 -I` with basic Unix `rlimit` bounds (10 s CPU, 1 GB address space, 1 MB file size) and a 15 s wall-clock timeout — not a full container or VM sandbox. Pass `--no-run` (or toggle `N` in the TUI) for untrusted outputs.
+- **Hand-tuning:** Copy `~/llm/config.yaml` to `~/llm/config.custom.yaml` to keep manual overrides; `config.custom.yaml` is never overwritten.
 - **Secrets:** Never commit `~/llm/api-key`, `~/llm/config.yaml`, or `~/llm/evals/`.
 - **Read-only cleanup:** `llm cleanup` (and the TUI Cleanup view) never deletes files automatically.
 
+## Documentation
+
+- [HOWTO.md](HOWTO.md) — task-oriented guides (setup, LAN access, TUI keybinds, OCR, evals, troubleshooting)
+- [ARCHITECTURE.md](ARCHITECTURE.md) — system design, module map, TUI runtime architecture, config generation, OCR & eval pipelines
+- [STATUS.md](STATUS.md) — current release state, feature coverage matrix, verification results, and known limitations
+
 ## License
 
-Apache-2.0
+Licensed under the [Apache-2.0](LICENSE) License.

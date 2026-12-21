@@ -1,9 +1,13 @@
 [package]
-name = "llm"
+name = "llama-cockpit"
 version = "0.1.0"
 edition = "2021"
-description = "Lightweight CLI cockpit for local LLMs powered by llama.cpp (CUDA) and llama-swap"
+description = "Single-binary Rust CLI & Ratatui TUI cockpit for local LLMs powered by llama.cpp (CUDA) and llama-swap"
 license = "Apache-2.0"
+repository = "https://github.com/alexandre-k/llama-cockpit"
+readme = "README.md"
+keywords = ["llm", "llama-cpp", "llama-swap", "tui", "ratatui"]
+categories = ["command-line-utilities"]
 
 [[bin]]
 name = "llm"

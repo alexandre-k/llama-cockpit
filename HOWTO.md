@@ -1,10 +1,12 @@
-# How-To Guide (`llm-rs`)
+# How-To Guide — `llama-cockpit`
 
-Task-oriented recipes for installing, running, tuning, and troubleshooting local LLMs with `llm`.
+Task-oriented recipes for installing, running, tuning, and troubleshooting local LLMs with `llama-cockpit` (CLI binary: `llm`).
 
 ## 1. First-Time Install & GPU Setup
 
 ```bash
+git clone https://github.com/alexandre-k/llama-cockpit.git
+cd llama-cockpit
 cargo build --release
 cp target/release/llm ~/.local/bin/llm
 llm install

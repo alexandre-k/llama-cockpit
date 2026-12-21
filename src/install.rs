@@ -20,7 +20,7 @@ use tokio::sync::oneshot;
 
 fn http_client() -> Client {
     Client::builder()
-        .user_agent("llm-rs/0.1")
+        .user_agent("llama-cockpit/0.1")
         .build()
         .unwrap_or_else(|_| Client::new())
 }
@@ -249,7 +249,7 @@ pub async fn fetch_diag() -> Result<Vec<DiagRelease>> {
     let releases: Value = client
         .get("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=5")
         .header(ACCEPT, "application/vnd.github+json")
-        .header(USER_AGENT, "llm-rs/0.1")
+        .header(USER_AGENT, "llama-cockpit/0.1")
         .send()
         .await?
         .json()
@@ -407,7 +407,7 @@ async fn latest_asset_silent(repo: &str, pattern: &str) -> Result<Option<(String
     let resp = client
         .get(&url)
         .header(ACCEPT, "application/vnd.github+json")
-        .header(USER_AGENT, "llm-rs/0.1")
+        .header(USER_AGENT, "llama-cockpit/0.1")
         .send()
         .await;
     let r = match resp {
@@ -828,7 +828,7 @@ async fn latest_asset(repo: &str, pattern: &str) -> Option<(String, String)> {
     let resp = client
         .get(&url)
         .header(ACCEPT, "application/vnd.github+json")
-        .header(USER_AGENT, "llm-rs/0.1")
+        .header(USER_AGENT, "llama-cockpit/0.1")
         .send()
         .await
         .ok();
@@ -1244,7 +1244,7 @@ pub async fn cmd_diag() -> Result<()> {
     let releases: Value = client
         .get("https://api.github.com/repos/ggml-org/llama.cpp/releases?per_page=5")
         .header(ACCEPT, "application/vnd.github+json")
-        .header(USER_AGENT, "llm-rs/0.1")
+        .header(USER_AGENT, "llama-cockpit/0.1")
         .send()
         .await?
         .json()

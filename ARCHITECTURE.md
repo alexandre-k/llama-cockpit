@@ -1,6 +1,6 @@
-# Architecture
+# Architecture — `llama-cockpit`
 
-`llm-rs` is a single Rust binary (`edition = "2021"`, crate `llm`) that wraps `llama-swap` and `llama.cpp` CUDA builds (`llama-server`) with both a scriptable CLI and a full-screen Ratatui TUI sharing the same backend modules.
+`llama-cockpit` is a single Rust binary (`edition = "2021"`, crate `llama-cockpit`, binary `llm`) that wraps `llama-swap` and `llama.cpp` CUDA builds (`llama-server`) with both a scriptable CLI and a full-screen Ratatui TUI sharing the same backend modules.
 
 ## System Overview
 
@@ -80,6 +80,9 @@ src/
         ├── analyze_ocr.rs   Tab 5: Analyze & OCR forms + live streaming output viewers
         ├── bench_eval.rs    Tab 6: Bench results + Eval config/progress/tables/step bar
         └── settings.rs      Tab 7: API key controls & read-only env/paths table
+
+docs/
+└── assets/                README screenshots (`*.png`) and demo recordings (`demo.gif`, `demo.mp4`)
 ```
 
 ## On-Disk State Layout

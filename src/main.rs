@@ -19,7 +19,7 @@ use config::AppConfig;
 #[derive(Parser)]
 #[command(
     name = "llm",
-    about = "Local LLM cockpit for llama.cpp (CUDA) + llama-swap. All state in ~/llm."
+    about = "llama-cockpit — Local LLM cockpit for llama.cpp (CUDA) + llama-swap. All state in ~/llm."
 )]
 struct Cli {
     /// Alias for the update subcommand

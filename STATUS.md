@@ -1,10 +1,11 @@
-# Status
+# Status — `llama-cockpit`
 
-Current implementation, verification, and known limitations for `llm-rs`.
+Current implementation, verification, and known limitations for `llama-cockpit` (CLI binary: `llm`).
 
 ## Build Metadata
 
-- **Package:** `llm` `v0.1.0` (`edition = "2021"`, `license = "Apache-2.0"`)
+- **Package:** `llama-cockpit` `v0.1.0` (`edition = "2021"`, `license = "Apache-2.0"`, binary: `llm`)
+- **Repository:** `https://github.com/alexandre-k/llama-cockpit`
 - **UI stack:** `ratatui = "0.30.2"`, `crossterm = "0.29.0"` (single aligned `crossterm` version in `Cargo.lock`)
 - **Async / HTTP / media:** `tokio`, `reqwest` (rustls), `futures-util`, `serde`/`serde_json`, `regex`, `image`, `clap`, `chrono`, `sha2`, `tar`, `flate2`, `base64`
 - **Target platform:** Linux (`x86_64`) with NVIDIA CUDA for inference
@@ -42,8 +43,9 @@ All **22 CLI subcommands** and all **7 TUI tabs** are implemented and share back
 
 | Check | Result | Notes |
 | --- | --- | --- |
-| `cargo test` | **12 passed, 0 failed, 0 warnings** | Covers `config` (`stem_quant`, `yaml_quote`), `eval` (`chrf` ASCII & multibyte), `tui::text` (width, truncate, CJK/ASCII wrap, UTF-8 `TextInput`), and `tui::app` (tab nav/parsing, `Editing` gating, `Modal` gating, quit confirm). |
-| `cargo build --release` | **Succeeded (0 errors, 0 warnings)** | Built in sandbox with `RUSTC_WRAPPER="" RUSTFLAGS="-C link-arg=-fuse-ld=bfd" CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=cc` because `~/.cargo/config.toml` references `sccache`/`clang`/`mold` which are absent from the sandbox PATH. |
+| `cargo test` | **12 passed, 0 failed, 0 warnings** | Re-verified after renaming package/user-agent metadata to `llama-cockpit`. Covers `config`, `eval`, `tui::text`, and `tui::app`. |
+| `cargo build --release` | **Succeeded (0 errors, 0 warnings)** | Built `target/release/llm` cleanly after rename with `RUSTC_WRAPPER="" RUSTFLAGS="-C link-arg=-fuse-ld=bfd" CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=cc` (because `~/.cargo/config.toml` references `sccache`/`clang`/`mold` absent from sandbox PATH). |
+| Docs & media assets | **Generated & verified** | Captured 7 TUI screenshots (`docs/assets/*.png`) plus `demo.gif` and `demo.mp4` from the real `llm tui` binary against an isolated mock `llama-swap` server with sample data. |
 | CLI smoke checks | **Passed** | Verified `llm --help`, `llm tui --help`, `llm status`, `llm cleanup` (read-only against 8 models / 5 projectors), and `llm models` (with writable `LLM_HOME`). |
 | PTY smoke tests (`llm tui`, `80x24`) | **Passed** | Verified clean exit (`0`) and alternate-screen enter/leave (`\x1b[?1049h` / `\x1b[?1049l`) on `q`, `Ctrl+C`, tab cycling (`2`–`7`, `1`) + `?` + `Esc` + `q`, and real `~/llm` startup + `q`. |
 | Prerequisite checks | **Passed** | `write_config()` uses raw string literal `r#"..."#`; `LLM_UNLOAD_NVIDIA_DRM=1` remains opt-in; no legacy wrapper or vendor-specific strings exist. |
