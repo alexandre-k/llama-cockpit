@@ -212,10 +212,8 @@ Use a wallet of its own with little in it. If the wallet says nothing, look ther
 
 An agent can sign its calls so that a site knows who it is ([Web Bot Auth](https://datatracker.ietf.org/doc/draft-ietf-webbotauth-httpsig-protocol/)): the site reads the agent's public key at an https address and checks the signature with it.
 
-1. Make a key pair: `llm agent identity new` (or `g` in tab `8`).
-2. Publish `~/llm/agent-keys-public.json`. Any https address that answers without a redirect will do: a file in a public GitHub repository (its **Raw** address), a public gist's **Raw** address, or your own site. No server is needed.
-3. Say where it is: `llm agent identity address https://…` (or `a`).
-4. Try it:
+1. `llm agent identity new` (or `g` in tab `8`) makes a key pair and shows the public file it wants to publish. Press `y`, and it goes to a GitHub gist that becomes this agent's address. The first time, you approve a code on GitHub's page.
+2. Try it:
 
 ```bash
 llm agent identity check                 # signs a harmless call: "The site recognised this agent: https://…"
@@ -227,7 +225,30 @@ In the tab, `s` signs the next calls, signs them wrongly on purpose, or stops.
 
 `check` also reads your address the way a site does and says if the key isn't there. A site keeps what it read: up to an hour for a key it found, and five minutes for one it didn't. After publishing a new key, wait that long.
 
-The private key is `~/llm/agent-key.json`, readable by you only. If it leaks, run `llm agent identity new` and publish the new public file over the old one.
+**A new key** goes to the same gist: run `llm agent identity new` again. GitHub can show the old file for some minutes, so give sites about ten minutes. A site can go on taking the old key for up to an hour.
+
+**What is public:** one file with the public key. The gist isn't listed on your profile, but anyone with its address can read it. The address has your GitHub user name in it, and every site you sign a call to gets it.
+
+**Signing in to GitHub** works in one of two ways:
+
+- *With an OAuth app of your own*, which can write gists and nothing else. Register it once at GitHub > Settings > Developer settings > OAuth apps > New OAuth App:
+
+  | Field | Value |
+  | --- | --- |
+  | Application name | `llama-cockpit` |
+  | Homepage URL | `https://github.com/alexandre-k/llama-cockpit` |
+  | Authorization callback URL | `https://github.com/alexandre-k/llama-cockpit` (not used by this sign-in) |
+  | Enable Device Flow | ticked |
+  | Expire user access tokens | either way works |
+
+  Then `export LLM_GITHUB_CLIENT_ID=…` with its client ID, which is public. No client secret is needed: don't make one.
+- *With the `gh` command*, when no client ID is set and you are signed in there. Its sign-in can do more than gists, so it is used for this one task and never stored.
+
+`llm agent identity sign-out` forgets the sign-in here. The gist stays.
+
+**Publishing it yourself:** put `~/llm/agent-keys-public.json` at any https address that answers without a redirect, then `llm agent identity address https://…` (or `a`).
+
+The private key is `~/llm/agent-key.json`, readable by you only. It is never uploaded. If it leaks, make a new key.
 
 ## 9. TUI Keybind Cheat Sheet
 
@@ -262,7 +283,7 @@ Jump straight to any tab with `llm tui --tab dashboard|models|chat|logs|analyze|
   - *Bench:* `m` Model picker · `r`/`Enter` Run · `Esc` Cancel.
   - *Eval:* `s` Cycle suite · `J` Judge picker · `f` Toggle `--fast` · `N` Toggle `--no-run` · `S` Toggle `--step` · `v` Switch config section · `h`/`l` Move cursor · `Space` Toggle model/pair · `r` Run · `j`/`k` Scroll items · `Esc` Stop & write report. *(During `--step` pause: `Enter` next test, `Esc` stop & write report.)*
 - **7 Settings:** `v` Reveal/mask API key · `o` Turn on · `f` Turn off (confirm) · `n` Rotate key (confirm) · `r` Regenerate `config.yaml` & `models.txt`.
-- **8 Agent:** `r` Load the site's tools · `j`/`k` Select · `e` Edit arguments · `Enter`/`c` Call · `p` Pay with your wallet command (then only `y` pays), or send a proof again · `Q` QR code · `i` Paste a preimage · `n` Switch testnet3/mainnet · `u` Edit the site · `s` Sign the calls (off / on / wrong on purpose) · `g` Make a signing key · `a` Its public address · `Home`/`End` First/last tool · `J`/`K` Scroll · `Esc` Stop (not while a payment is on its way).
+- **8 Agent:** `r` Load the site's tools · `j`/`k` Select · `e` Edit arguments · `Enter`/`c` Call · `p` Pay with your wallet command (then only `y` pays), or send a proof again · `Q` QR code · `i` Paste a preimage · `n` Switch testnet3/mainnet · `u` Edit the site · `s` Sign the calls (off / on / wrong on purpose) · `g` Make a signing key · `P` Publish it to a GitHub gist (then only `y` does) · `a` Its address, if you publish it yourself · `Home`/`End` First/last tool · `J`/`K` Scroll · `Esc` Stop (not while a payment is on its way).
 
 ## 10. Troubleshooting
 

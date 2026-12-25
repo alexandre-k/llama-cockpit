@@ -225,7 +225,7 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
                 Line::from("  6 Bench/Eval b bench, e eval, s suite, J judge, f fast, N no-run, S step, v section, r run"),
                 Line::from("  7 Settings   v reveal key, o key on, f key off, n rotate key, r regen config"),
                 Line::from("  8 Agent      r load tools, u site, e arguments, Enter call, p pay, Q QR, i preimage, n network, J/K scroll"),
-                Line::from("               s sign (off / on / wrong on purpose), g make a key, a its address"),
+                Line::from("               s sign (off / on / wrong on purpose), g make a key, P publish it to a GitHub gist, a its address"),
             ];
             f.render_widget(
                 Paragraph::new(lines)
@@ -236,6 +236,27 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
                             .borders(Borders::ALL)
                             .border_style(Style::default().fg(ACCENT)),
                     ),
+                rect,
+            );
+        }
+        Modal::Publish(plan) => {
+            let rect = centered_rect(area, 90, 70);
+            f.render_widget(Clear, rect);
+            let mut lines: Vec<Line> = plan.lines().map(|l| Line::from(l.to_string())).collect();
+            lines.push(Line::from(""));
+            lines.push(Line::from(vec![
+                Span::styled("[y]", Style::default().fg(WARN).add_modifier(Modifier::BOLD)),
+                Span::raw(" Publish   "),
+                Span::styled("[n / Esc]", Style::default().fg(OK).add_modifier(Modifier::BOLD)),
+                Span::raw(" Not now"),
+            ]));
+            f.render_widget(
+                Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+                    Block::default()
+                        .title(" Publish your agent's public key? ")
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(WARN)),
+                ),
                 rect,
             );
         }

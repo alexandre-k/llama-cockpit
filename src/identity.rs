@@ -7,7 +7,7 @@
 //! Files in `$LLM_HOME`:
 //! - `agent-key.json`: the private key, for the owner only (0600). Never shown.
 //! - `agent-keys-public.json`: the public key, ready to publish anywhere on https.
-//! - `agent-address`: where you published it.
+//! - `agent-address`: where it is published, by this app (`github.rs`) or by you.
 
 use crate::config::{say, warn, AppConfig};
 use anyhow::{anyhow, bail, Context, Result};
@@ -21,7 +21,7 @@ use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 const WELL_KNOWN: &str = "/.well-known/http-message-signatures-directory";
@@ -101,6 +101,28 @@ fn thumbprint(x: &str) -> String {
     B64.encode(Sha256::digest(format!(r#"{{"crv":"Ed25519","kty":"OKP","x":"{x}"}}"#)))
 }
 
+/// What anyone may know of a key: these four fields, for a real key.
+pub fn public_jwk_of(x: &str) -> Option<Value> {
+    B64.decode(x).ok().filter(|b| b.len() == 32)?;
+    let mut jwk = public_jwk(x);
+    jwk["kid"] = json!(thumbprint(x));
+    Some(jwk)
+}
+
+/// Write a file that only its owner can read, from its first byte, and put it in the old one's place.
+pub fn write_private(path: &Path, text: &str) -> Result<()> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir)?;
+    }
+    let new = path.with_extension("new");
+    let _ = fs::remove_file(&new);
+    let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
+    writeln!(f, "{text}")?;
+    f.sync_all()?;
+    fs::rename(&new, path)?;
+    Ok(())
+}
+
 /// Make a key pair and write both files. Returns the key's name.
 pub fn create(cfg: &AppConfig) -> Result<String> {
     let mut seed = [0u8; 32];
@@ -110,15 +132,8 @@ pub fn create(cfg: &AppConfig) -> Result<String> {
     secret["d"] = json!(B64.encode(seed));
 
     fs::create_dir_all(&cfg.llm_home)?;
-    // A new file, so that it is private from its first byte, moved over the old one.
-    let (path, new) = (secret_path(cfg), cfg.llm_home.join("agent-key.json.new"));
-    let _ = fs::remove_file(&new);
-    let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
-    writeln!(f, "{secret}")?;
-    f.sync_all()?;
-    fs::rename(&new, &path)?;
-    let mut public = public_jwk(&x);
-    public["kid"] = json!(thumbprint(&x));
+    write_private(&secret_path(cfg), &secret.to_string())?;
+    let public = public_jwk_of(&x).context("no key")?;
     fs::write(public_path(cfg), format!("{}\n", serde_json::to_string_pretty(&json!({"keys": [public]}))?))?;
     Ok(thumbprint(&x))
 }
@@ -152,7 +167,7 @@ impl Signer {
         if mode & 0o077 != 0 {
             bail!("Others can read {}. Run: chmod 600 {}", path.display(), path.display());
         }
-        let agent = address(cfg).ok_or_else(|| anyhow!("Say where your public key is published: llm agent identity address https://…"))?;
+        let agent = address(cfg).ok_or_else(|| anyhow!("Your public key isn't published yet: llm agent identity publish"))?;
         check_address(&agent)?;
         let jwk: Value = serde_json::from_str(&fs::read_to_string(&path)?).map_err(|_| anyhow!("{} is not a key", path.display()))?;
         let seed = jwk["d"].as_str().and_then(|d| B64.decode(d).ok()).and_then(|d| <[u8; 32]>::try_from(d).ok());
@@ -239,16 +254,17 @@ pub fn read(result: &Value) -> Option<(bool, String)> {
 pub fn next_steps(cfg: &AppConfig) -> String {
     format!(
         "Publish {} at any https address that answers without a redirect, such as a public GitHub repository's or gist's \"Raw\" address. \
-         Then say where it is. The private key stays here and is never shown.",
+         Then say where it is: llm agent identity address https://…",
         public_path(cfg).display()
     )
 }
 
 // ----------------------------------------------------------------------------- the command line
 
-pub fn cmd_new(cfg: &AppConfig) -> Result<()> {
+pub async fn cmd_new(cfg: &AppConfig) -> Result<()> {
     if exists(cfg) {
-        let typed = crate::agent::ask_line("There is an agent key already. Replace it? Sites stop knowing the old one. [y/N] ")?;
+        let too = if crate::github::is_published(cfg) { " Your gist gets the new one." } else { "" };
+        let typed = crate::agent::ask_line(&format!("There is an agent key already. Replace it? Sites stop knowing the old one.{too} [y/N] "))?;
         if !matches!(typed.as_str(), "y" | "Y" | "yes") {
             println!("Kept.");
             return Ok(());
@@ -256,15 +272,14 @@ pub fn cmd_new(cfg: &AppConfig) -> Result<()> {
     }
     let keyid = create(cfg)?;
     say(&format!("New agent key {keyid}"));
-    println!("{}\n  llm agent identity address https://…\n  llm agent identity check", next_steps(cfg));
-    Ok(())
+    crate::github::cmd_publish(cfg).await
 }
 
 pub fn cmd_show(cfg: &AppConfig) -> Result<()> {
     if !exists(cfg) {
         bail!("There is no agent key yet. Make one with: llm agent identity new");
     }
-    println!("Address:     {}", address(cfg).unwrap_or_else(|| "(not set: llm agent identity address https://…)".into()));
+    println!("Address:     {}", address(cfg).unwrap_or_else(|| "(not published: llm agent identity publish)".into()));
     println!("Public file: {}", public_path(cfg).display());
     print!("{}", fs::read_to_string(public_path(cfg)).unwrap_or_default());
     Ok(())

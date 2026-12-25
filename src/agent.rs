@@ -419,6 +419,10 @@ pub enum AgentEvent {
     /// Paid, and the site has yet to take it: keep this until it has.
     Paid(Box<Order>, Proof),
     Reply(Result<Reply, String>),
+    /// Approve this code on GitHub's page to sign in.
+    Code { code: String, page: String },
+    /// The public key was published, in words, or why not.
+    Published(Result<String, String>),
 }
 
 /// Pay with the wallet command, then make the call again with the proof.

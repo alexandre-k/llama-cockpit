@@ -3,6 +3,7 @@ use crate::analyze::{self, AnalyzeEvent};
 use crate::api::{format_summary_plain, ApiClient, StreamEvent};
 use crate::config::{self, AppConfig, CATALOG};
 use crate::eval::{self, BenchEvent, EvalConfig, EvalEvent, DEFAULT_PAIRS};
+use crate::github::GitHub;
 use crate::identity::{self, Signer, Signing};
 use crate::install::{self, DiagRelease, ProgressMsg};
 use crate::ocr::{self, OcrEvent};
@@ -165,6 +166,8 @@ pub enum Modal {
     },
     /// Money: only `y` says yes.
     Pay(Box<Order>),
+    /// The public key goes on the internet: what and where. Only `y` says yes.
+    Publish(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1010,7 +1013,7 @@ impl App {
             return self.toast("There is no agent key yet: press g to make one.", ToastKind::Warn);
         }
         if how != Signing::Off && identity::address(&self.cfg).is_none() {
-            return self.edit_agent_field(AgentField::Address);
+            return self.ask_to_publish();
         }
         match Signer::load(&self.cfg, how) {
             Ok(signer) => {
@@ -1024,6 +1027,25 @@ impl App {
         }
     }
 
+    /// Show what would be published and where, and wait for a yes.
+    fn ask_to_publish(&mut self) {
+        match GitHub::new().and_then(|g| g.plan(&self.cfg)) {
+            Ok(plan) => self.open_modal(Modal::Publish(plan)),
+            Err(e) => self.toast(format!("{e}"), ToastKind::Error),
+        }
+    }
+
+    fn start_publish(&mut self) {
+        let cfg = self.cfg.clone();
+        self.agent.reply = None;
+        self.spawn_agent("asking GitHub...", |tx| async move {
+            AgentEvent::Published(match GitHub::new() {
+                Ok(g) => g.publish(&cfg, &tx).await,
+                Err(e) => Err(e.to_string()),
+            })
+        });
+    }
+
     fn make_agent_key(&mut self) {
         if identity::exists(&self.cfg) {
             return self.toast("There is a key already. To replace it: llm agent identity new", ToastKind::Info);
@@ -1031,8 +1053,9 @@ impl App {
         self.agent.error = None;
         match identity::create(&self.cfg) {
             Ok(_) => {
-                self.toast("Made an agent key. Publish its public file, then press a.", ToastKind::Ok);
-                self.agent.reply = Some(Reply::note(identity::next_steps(&self.cfg) + " Press a to do that."));
+                self.toast("Made an agent key.", ToastKind::Ok);
+                self.agent.reply = Some(Reply::note(format!("Press P to publish the public key to a GitHub gist, or do it yourself and press a.\n\n{}", identity::next_steps(&self.cfg))));
+                self.ask_to_publish();
             }
             Err(e) => self.toast(format!("{e}"), ToastKind::Error),
         }
@@ -1072,6 +1095,19 @@ impl App {
                 }
                 self.agent.reply = Some(reply);
             }
+            AgentEvent::Code { code, page } => {
+                self.agent.status = "waiting for you to approve it on GitHub (Esc stops)...".into();
+                self.agent.reply = Some(Reply::note(format!("Open {page}\n\nand type this code:  {code}")));
+                return;
+            }
+            AgentEvent::Published(Ok(words)) => {
+                self.agent.reply = Some(Reply::note(words));
+                self.set_agent_signing(Signing::On);
+            }
+            AgentEvent::Published(Err(e)) => {
+                self.agent.reply = None;
+                self.agent.error = Some(e);
+            }
             AgentEvent::Tools(Err(e)) | AgentEvent::Reply(Err(e)) => self.agent.error = Some(e),
         }
         self.agent.running = false;
@@ -1103,6 +1139,7 @@ impl App {
             KeyCode::Char('e') => self.edit_agent_field(AgentField::Args),
             KeyCode::Char('s') => self.set_agent_signing(self.agent.signing.next()),
             KeyCode::Char('g') => self.make_agent_key(),
+            KeyCode::Char('P') => self.ask_to_publish(),
             KeyCode::Char('a') => {
                 self.agent.address.set_value(identity::address(&self.cfg).unwrap_or_default());
                 self.edit_agent_field(AgentField::Address);
@@ -1618,6 +1655,14 @@ impl App {
             return;
         };
         match modal {
+            Modal::Publish(plan) => match key.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    self.mode = InputMode::Normal;
+                    self.start_publish();
+                }
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => self.mode = InputMode::Normal,
+                _ => self.modal = Some(Modal::Publish(plan)),
+            },
             Modal::Pay(order) => match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => {
                     self.mode = InputMode::Normal;
@@ -2784,5 +2829,23 @@ pub mod tests {
         app.handle_key(key(KeyCode::Char('p')));
         settle(&mut app, &mut rx).await;
         assert!(app.agent.paid.is_none());
+    }
+
+    #[test]
+    fn test_the_key_is_published_only_on_y() {
+        let mut app = test_app();
+        app.cfg.llm_home = std::env::temp_dir().join(format!("llm-publish-{}", std::process::id()));
+        app.tab = Tab::Agent;
+        app.handle_key(key(KeyCode::Char('P')));
+        assert!(app.modal.is_none(), "no key yet");
+        app.handle_key(key(KeyCode::Char('g')));
+        assert!(matches!(app.modal, Some(Modal::Publish(_))));
+        let s = screen(&app, 80, 24);
+        assert!(s.contains("[y]") && s.contains("Ed25519") && s.contains("Seen by"), "{s}");
+        app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(app.modal, Some(Modal::Publish(_))));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.modal.is_none() && !app.agent.running);
+        std::fs::remove_dir_all(&app.cfg.llm_home).unwrap();
     }
 }

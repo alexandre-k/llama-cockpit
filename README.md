@@ -186,7 +186,9 @@ llm diag                     # inspect recent ggml-org/llama.cpp Linux release a
 llm agent tools              # list an MCP site's tools and prices (default: Agent News)
 llm agent call TOOL [JSON]   # call one; if it costs money, show the terms and ask before paying
 llm agent tip [SATS]         # thank Agent News with a small x402 tip
-llm agent identity new|show|address URL|check [--bad-signature] # does the site recognise this agent?
+llm agent identity new       # make a signing key, and publish its public half to a GitHub gist if you say yes
+llm agent identity publish|sign-out|show|address URL
+llm agent identity check [--bad-signature] # does the site recognise this agent?
 llm agent --sign tip         # any call can be signed
 llm tui [--tab TAB]          # full-screen interactive Ratatui dashboard covering all commands
 ```
@@ -209,6 +211,7 @@ llm tui [--tab TAB]          # full-screen interactive Ratatui dashboard coverin
 | `LLM_UNLOAD_NVIDIA_DRM` | unset (`0`) | Opt-in (`1`) for hybrid/Sway setups: runs `sudo modprobe -r nvidia_drm nvidia_modeset` when loading `nvidia_uvm`. |
 | `LLM_AGENT_SITE` | `https://news.packetwraith.site/mcp` | MCP address that `llm agent` and the Agent tab call. |
 | `LLM_PAY_NETWORK` | `testnet3` | Where x402 payments are made: `testnet3` (test money) or `mainnet` (real bitcoin). |
+| `LLM_GITHUB_CLIENT_ID` | unset | Public client ID of the OAuth app used to publish the agent's key to a gist. Unset: the `gh` command's sign-in. |
 | `LLM_PAY_COMMAND` | unset | Your wallet's command that pays a Lightning invoice and prints the preimage; `{invoice}` marks where the invoice goes. Unset: pay by hand with a QR code. |
 
 </details>
@@ -228,8 +231,8 @@ llm tui [--tab TAB]          # full-screen interactive Ratatui dashboard coverin
 
 - **Eval sandbox:** `llm eval` runs model-generated Python locally via `python3 -I` with basic Unix `rlimit` bounds (10 s CPU, 1 GB address space, 1 MB file size) and a 15 s wall-clock timeout — not a full container or VM sandbox. Pass `--no-run` (or toggle `N` in the TUI) for untrusted outputs.
 - **Hand-tuning:** Copy `~/llm/config.yaml` to `~/llm/config.custom.yaml` to keep manual overrides; `config.custom.yaml` is never overwritten.
-- **Secrets:** Never commit `~/llm/api-key`, `~/llm/agent-key.json`, `~/llm/config.yaml`, or `~/llm/evals/`.
-- **Payments:** the app holds no money and no wallet key. It runs your `LLM_PAY_COMMAND` only after you press `y` on the amount, the network and the receiver. Use a separate wallet with little in it. The agent's private signing key stays in `~/llm/agent-key.json` (`0600`) and is never shown.
+- **Secrets:** Never commit `~/llm/api-key`, `~/llm/agent-key.json`, `~/llm/github-token.json`, `~/llm/config.yaml`, or `~/llm/evals/`.
+- **Payments:** the app holds no money and no wallet key. It runs your `LLM_PAY_COMMAND` only after you press `y` on the amount, the network and the receiver. Use a separate wallet with little in it. The agent's private signing key stays in `~/llm/agent-key.json` (`0600`) and is never shown or uploaded. A GitHub sign-in is kept in `~/llm/github-token.json` (`0600`) until `llm agent identity sign-out`.
 - **Read-only cleanup:** `llm cleanup` (and the TUI Cleanup view) never deletes files automatically.
 
 ## Documentation
