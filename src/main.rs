@@ -1,9 +1,11 @@
+mod agent;
 mod analyze;
 mod api;
 mod chat;
 mod config;
 mod eval;
 mod explain;
+mod identity;
 mod install;
 mod monitor;
 mod ocr;
@@ -13,6 +15,7 @@ mod tui;
 mod watch;
 
 use api::ApiClient;
+use identity::Signing;
 use clap::{Parser, Subcommand};
 use config::AppConfig;
 
@@ -155,12 +158,64 @@ enum Commands {
     Status,
     /// Show recent llama.cpp Linux release assets from GitHub
     Diag,
+    /// Call an MCP site such as Agent News as an agent does, and pay what it asks
+    Agent {
+        /// The site's MCP address [env: LLM_AGENT_SITE]
+        #[arg(long, global = true)]
+        site: Option<String>,
+        /// testnet3 (test money) or mainnet (real bitcoin) [env: LLM_PAY_NETWORK]
+        #[arg(long, global = true)]
+        network: Option<String>,
+        /// Sign the calls as this agent (see `llm agent identity`)
+        #[arg(long, global = true)]
+        sign: bool,
+        /// Sign them wrongly on purpose, to see the site refuse it
+        #[arg(long = "bad-signature", global = true)]
+        bad_signature: bool,
+        #[command(subcommand)]
+        what: AgentCommands,
+    },
     /// Open the interactive full-screen terminal UI dashboard
     Tui {
-        /// Jump straight to a tab (dashboard, models, chat, logs, analyze, bench, settings)
+        /// Jump straight to a tab (dashboard, models, chat, logs, analyze, bench, settings, agent)
         #[arg(long)]
         tab: Option<String>,
     },
+}
+
+#[derive(Subcommand)]
+enum AgentCommands {
+    /// List the site's tools and what they cost
+    Tools,
+    /// Call a tool; if it costs money, show the terms and ask before paying
+    Call {
+        tool: String,
+        /// The tool's arguments, as a JSON object
+        #[arg(default_value = "{}")]
+        args: String,
+    },
+    /// Thank Agent News with a small tip over x402
+    Tip {
+        /// How much, in satoshis (default: what the site suggests)
+        sats: Option<u64>,
+    },
+    /// Test whether a site recognises this agent by its signature
+    Identity {
+        #[command(subcommand)]
+        what: IdentityCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum IdentityCommands {
+    /// Make a key pair, and the public file to publish
+    New,
+    /// Show the public key and the address (never the private key)
+    Show,
+    /// Say where you published the public file
+    Address { url: String },
+    /// Sign a harmless call and show who the site says is calling (with --bad-signature: a wrong one)
+    Check,
 }
 
 #[tokio::main]
@@ -212,6 +267,32 @@ async fn run() -> anyhow::Result<()> {
         Commands::Errors { last, watch } => watch::cmd_errors(&api, last, watch).await,
         Commands::Status => install::cmd_status(&cfg),
         Commands::Diag => install::cmd_diag().await,
+        Commands::Agent { site, network, sign, bad_signature, what } => {
+            let mut set = agent::Settings::load()?;
+            if let Some(s) = site {
+                set.site = s;
+            }
+            if let Some(n) = network {
+                set.network = agent::parse_network(&n)?;
+            }
+            let signer = || {
+                identity::Signer::load(&cfg, if bad_signature { Signing::Bad } else if sign { Signing::On } else { Signing::Off })
+            };
+            match what {
+                AgentCommands::Identity { what } => match what {
+                    IdentityCommands::New => identity::cmd_new(&cfg),
+                    IdentityCommands::Show => identity::cmd_show(&cfg),
+                    IdentityCommands::Address { url } => identity::cmd_address(&cfg, &url),
+                    IdentityCommands::Check => identity::cmd_check(&cfg, &set.site, bad_signature).await,
+                },
+                AgentCommands::Tools => agent::cmd_tools(&set.site, signer()?).await,
+                AgentCommands::Call { tool, args } => agent::cmd_call(&set, signer()?, &tool, &args).await,
+                AgentCommands::Tip { sats } => {
+                    let args = sats.map_or("{}".into(), |n| format!("{{\"amount_sats\": {n}}}"));
+                    agent::cmd_call(&set, signer()?, "tip", &args).await
+                }
+            }
+        }
         Commands::Tui { tab } => tui::run_tui(cfg, api, tab.as_deref()).await,
     }
 }

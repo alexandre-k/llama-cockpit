@@ -1,6 +1,7 @@
 use crate::tui::app::{App, InputMode, Modal, Tab, ToastKind};
 use crate::tui::tabs;
 use crate::tui::text::truncate_display;
+use mcp_open_access::x402_lightning::Network;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
@@ -16,6 +17,10 @@ pub const FG: Color = Color::Reset;
 
 pub fn draw(f: &mut Frame, app: &App) {
     let area = f.area();
+    if app.agent.show_qr {
+        tabs::agent::render_qr(f, area, &app.agent);
+        return;
+    }
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
@@ -57,6 +62,7 @@ pub fn draw(f: &mut Frame, app: &App) {
             tabs::bench_eval::render(f, chunks[1], &app.bench_eval, &installed_ids, spinner)
         }
         Tab::Settings => tabs::settings::render(f, chunks[1], &app.cfg, &app.settings),
+        Tab::Agent => tabs::agent::render(f, chunks[1], &app.agent, app.mode == InputMode::Editing, spinner),
     }
 
     render_bottom_bar(f, chunks[2], app);
@@ -67,7 +73,7 @@ pub fn draw(f: &mut Frame, app: &App) {
 }
 
 fn render_top_bar(f: &mut Frame, area: Rect, app: &App) {
-    let compact = area.width < 100;
+    let compact = area.width < 108;
     let mut spans = vec![Span::styled(
         " llm ",
         Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
@@ -114,7 +120,8 @@ fn render_top_bar(f: &mut Frame, area: Rect, app: &App) {
         + usize::from(app.analyze_ocr.a_running)
         + usize::from(app.analyze_ocr.o_running)
         + usize::from(app.bench_eval.bench_running)
-        + usize::from(app.bench_eval.eval_running);
+        + usize::from(app.bench_eval.eval_running)
+        + usize::from(app.agent.running);
 
     if jobs_count > 0 {
         spans.push(Span::styled(
@@ -167,6 +174,7 @@ fn render_bottom_bar(f: &mut Frame, area: Rect, app: &App) {
             Tab::AnalyzeOcr => "a:analyze o:ocr j/k:field Enter/i:edit Space:cycle m:model R:run Esc:cancel ?:help q:quit",
             Tab::BenchEval => "b:bench e:eval m:model r:run s:suite J:judge f:fast N:no-run S:step Esc:stop ?:help q:quit",
             Tab::Settings => "v:reveal o:on f:off n:new r:regen-config ?:help q:quit",
+            Tab::Agent => "r:load e:args Enter:call p:pay Q:QR i:preimage n:net s:sign ?:help q:quit",
         },
     };
 
@@ -198,11 +206,11 @@ fn centered_rect(area: Rect, pct_x: u16, pct_y: u16) -> Rect {
 fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
     match modal {
         Modal::Help => {
-            let rect = centered_rect(area, 76, 80);
+            let rect = centered_rect(area, 94, 98);
             f.render_widget(Clear, rect);
             let lines = vec![
                 Line::from(Span::styled("Global Navigation", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))),
-                Line::from("  1-7          Jump directly to tab"),
+                Line::from("  1-8          Jump directly to tab"),
                 Line::from("  Tab/S-Tab    Next / previous tab"),
                 Line::from("  ?            Toggle this help modal"),
                 Line::from("  q / Ctrl+C   Quit (confirms if server/job running)"),
@@ -216,6 +224,8 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
                 Line::from("  5 Analyze    a analyze, o ocr, j/k field, Enter edit, Space toggle/cycle, m model, R run"),
                 Line::from("  6 Bench/Eval b bench, e eval, s suite, J judge, f fast, N no-run, S step, v section, r run"),
                 Line::from("  7 Settings   v reveal key, o key on, f key off, n rotate key, r regen config"),
+                Line::from("  8 Agent      r load tools, u site, e arguments, Enter call, p pay, Q QR, i preimage, n network, J/K scroll"),
+                Line::from("               s sign (off / on / wrong on purpose), g make a key, a its address"),
             ];
             f.render_widget(
                 Paragraph::new(lines)
@@ -226,6 +236,35 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
                             .borders(Borders::ALL)
                             .border_style(Style::default().fg(ACCENT)),
                     ),
+                rect,
+            );
+        }
+        Modal::Pay(order) => {
+            let rect = centered_rect(area, 90, 60);
+            f.render_widget(Clear, rect);
+            let real = order.quote.network == Network::Mainnet;
+            let col = if real { ERR } else { WARN };
+            let mut lines: Vec<Line> = order
+                .terms()
+                .into_iter()
+                .map(|(k, v)| {
+                    Line::from(vec![Span::styled(format!("{k:<10}"), Style::default().fg(MUTED)), Span::raw(v)])
+                })
+                .collect();
+            lines.push(Line::from(""));
+            lines.push(Line::from(vec![
+                Span::styled("[y]", Style::default().fg(col).add_modifier(Modifier::BOLD)),
+                Span::raw(if real { " Pay real bitcoin   " } else { " Pay   " }),
+                Span::styled("[n / Esc]", Style::default().fg(OK).add_modifier(Modifier::BOLD)),
+                Span::raw(" Don't pay"),
+            ]));
+            f.render_widget(
+                Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+                    Block::default()
+                        .title(" Pay this from your wallet? ")
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(col)),
+                ),
                 rect,
             );
         }

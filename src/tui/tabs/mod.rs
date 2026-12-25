@@ -1,3 +1,4 @@
+pub mod agent;
 pub mod analyze_ocr;
 pub mod bench_eval;
 pub mod chat;

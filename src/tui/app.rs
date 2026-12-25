@@ -1,12 +1,15 @@
+use crate::agent::{self, AgentEvent, Call, Client, Order, Proof, Reply};
 use crate::analyze::{self, AnalyzeEvent};
 use crate::api::{format_summary_plain, ApiClient, StreamEvent};
 use crate::config::{self, AppConfig, CATALOG};
 use crate::eval::{self, BenchEvent, EvalConfig, EvalEvent, DEFAULT_PAIRS};
+use crate::identity::{self, Signer, Signing};
 use crate::install::{self, DiagRelease, ProgressMsg};
 use crate::ocr::{self, OcrEvent};
 use crate::orphans;
 use crate::show;
 use crate::tui::event::AppEvent;
+use crate::tui::tabs::agent::{AgentField, AgentState};
 use crate::tui::tabs::analyze_ocr::{AnalyzeOcrState, AnalyzeOcrSubView, LANG_PRESETS, OCR_MODES};
 use crate::tui::tabs::bench_eval::{BenchEvalState, BenchEvalSubView, StepPauseState, EVAL_SUITES};
 use crate::tui::tabs::chat::{ChatMessage, ChatRole, ChatState};
@@ -17,6 +20,7 @@ use crate::tui::tabs::settings::SettingsState;
 use crate::tui::text::TextInput;
 use crate::watch;
 use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use mcp_open_access::x402_lightning::Network;
 use serde_json::json;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
@@ -33,6 +37,7 @@ pub enum Tab {
     AnalyzeOcr,
     BenchEval,
     Settings,
+    Agent,
 }
 
 impl Tab {
@@ -44,6 +49,7 @@ impl Tab {
         Tab::AnalyzeOcr,
         Tab::BenchEval,
         Tab::Settings,
+        Tab::Agent,
     ];
 
     pub fn label(self) -> &'static str {
@@ -55,6 +61,7 @@ impl Tab {
             Tab::AnalyzeOcr => "Analyze/OCR",
             Tab::BenchEval => "Bench/Eval",
             Tab::Settings => "Settings",
+            Tab::Agent => "Agent",
         }
     }
 
@@ -67,6 +74,7 @@ impl Tab {
             Tab::AnalyzeOcr => "An/O",
             Tab::BenchEval => "Eval",
             Tab::Settings => "Set",
+            Tab::Agent => "Agt",
         }
     }
 
@@ -89,6 +97,7 @@ impl Tab {
             "analyze" | "ocr" | "analyze-ocr" | "analyze_ocr" | "5" => Some(Tab::AnalyzeOcr),
             "bench" | "eval" | "bench-eval" | "bench_eval" | "6" => Some(Tab::BenchEval),
             "settings" | "setting" | "key" | "config" | "7" => Some(Tab::Settings),
+            "agent" | "pay" | "x402" | "news" | "8" => Some(Tab::Agent),
             _ => None,
         }
     }
@@ -154,6 +163,8 @@ pub enum Modal {
         commands: Vec<String>,
         scroll: u16,
     },
+    /// Money: only `y` says yes.
+    Pay(Box<Order>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,6 +212,7 @@ pub struct App {
     pub analyze_ocr: AnalyzeOcrState,
     pub bench_eval: BenchEvalState,
     pub settings: SettingsState,
+    pub agent: AgentState,
 
     // Suspend request for interactive sudo (gpu_on) outside raw mode
     pub suspend_request: Option<PendingGpuAction>,
@@ -216,6 +228,7 @@ pub struct App {
     eval_handle: Option<JoinHandle<()>>,
     eval_cancel_tx: Option<oneshot::Sender<()>>,
     eval_step_tx: Option<mpsc::UnboundedSender<()>>,
+    agent_handle: Option<JoinHandle<()>>,
 }
 
 impl App {
@@ -243,6 +256,7 @@ impl App {
             analyze_ocr: AnalyzeOcrState::default(),
             bench_eval: BenchEvalState::new(def_model),
             settings: SettingsState::default(),
+            agent: AgentState::default(),
             suspend_request: None,
             server_child: None,
             install_handle: None,
@@ -254,6 +268,7 @@ impl App {
             eval_handle: None,
             eval_cancel_tx: None,
             eval_step_tx: None,
+            agent_handle: None,
         }
     }
 
@@ -273,6 +288,7 @@ impl App {
             || self.bench_eval.bench_running
             || self.analyze_ocr.a_running
             || self.analyze_ocr.o_running
+            || self.agent.running
     }
 
     pub fn toast(&mut self, msg: impl Into<String>, kind: ToastKind) {
@@ -563,6 +579,7 @@ impl App {
             self.analyze_handle.take(),
             self.ocr_handle.take(),
             self.bench_handle.take(),
+            self.agent_handle.take(),
         ]
         .into_iter()
         .flatten()
@@ -903,6 +920,223 @@ impl App {
             let _ = fwd.await;
             let _ = tx.send(AppEvent::EvalFinished(res));
         }));
+    }
+
+    // ---- Agent: call an MCP site, and pay it
+
+    /// Run a step of the agent. One at a time, and its last event ends it.
+    fn spawn_agent<F>(&mut self, status: &str, work: impl FnOnce(mpsc::UnboundedSender<AgentEvent>) -> F)
+    where
+        F: std::future::Future<Output = AgentEvent> + Send + 'static,
+    {
+        self.agent.running = true;
+        self.agent.status = status.into();
+        self.agent.error = None;
+        self.agent.scroll = 0;
+        let (atx, mut arx) = mpsc::unbounded_channel::<AgentEvent>();
+        let work = work(atx);
+        let tx = self.event_tx.clone();
+        self.agent_handle = Some(tokio::spawn(async move {
+            tokio::pin!(work);
+            let last = loop {
+                tokio::select! {
+                    biased;
+                    Some(ev) = arx.recv() => { let _ = tx.send(AppEvent::Agent(ev)); }
+                    last = &mut work => break last,
+                }
+            };
+            while let Ok(ev) = arx.try_recv() {
+                let _ = tx.send(AppEvent::Agent(ev));
+            }
+            let _ = tx.send(AppEvent::Agent(last));
+        }));
+    }
+
+    fn start_agent_connect(&mut self) {
+        let site = self.agent.site.value().trim().to_string();
+        let signer = match Signer::load(&self.cfg, self.agent.signing) {
+            Ok(s) => s,
+            Err(e) => return self.toast(format!("{e}"), ToastKind::Error),
+        };
+        self.agent.client = None;
+        self.agent.tools.clear();
+        self.agent.reply = None;
+        self.spawn_agent("asking the site for its tools...", |_| async move { AgentEvent::Tools(Client::connect(&site, signer).await.map(|(c, t)| (Box::new(c), t))) });
+    }
+
+    fn start_agent_call(&mut self) {
+        let (Some(client), Some(tool)) = (self.agent.client.clone(), self.agent.tool().cloned()) else {
+            self.toast("Press r to load the site's tools first.", ToastKind::Warn);
+            return;
+        };
+        let call = match Call::new(&tool.name, self.agent.args.value()) {
+            Ok(c) => c,
+            Err(e) => return self.toast(e, ToastKind::Error),
+        };
+        let network = self.agent.network;
+        self.agent.reply = None;
+        self.spawn_agent("calling...", |_| async move { AgentEvent::Reply(client.call(&call, None, network).await) });
+    }
+
+    /// The connection to the site that an order is for: no other site sees its proof.
+    fn agent_client_for(&mut self, order: &Order) -> Option<Client> {
+        let client = self.agent.client.clone().filter(|c| c.url() == order.site);
+        if client.is_none() {
+            self.toast(format!("That payment is for {}. Go back to that site and press r first.", order.site), ToastKind::Warn);
+        }
+        client
+    }
+
+    fn start_agent_payment(&mut self, order: Order) {
+        let (Some(client), Some(wallet)) = (self.agent_client_for(&order), self.agent.wallet.clone()) else { return };
+        self.agent.paying = true;
+        self.spawn_agent("your wallet is paying...", |tx| async move {
+            AgentEvent::Reply(agent::pay_and_call(&client, order, &wallet, &tx).await)
+        });
+    }
+
+    /// Make the paid call with its proof, the first time or again.
+    fn send_agent_proof(&mut self, order: Order, proof: Proof) {
+        self.agent.paid = Some((order.clone(), proof.clone()));
+        let Some(client) = self.agent_client_for(&order) else { return };
+        self.spawn_agent("calling again with the proof...", |_| async move {
+            AgentEvent::Reply(client.call(&order.call, Some(&proof), order.quote.network).await)
+        });
+    }
+
+    /// Sign the next calls, or not. Without a key or its address, ask for that first.
+    fn set_agent_signing(&mut self, how: Signing) {
+        if how != Signing::Off && !identity::exists(&self.cfg) {
+            return self.toast("There is no agent key yet: press g to make one.", ToastKind::Warn);
+        }
+        if how != Signing::Off && identity::address(&self.cfg).is_none() {
+            return self.edit_agent_field(AgentField::Address);
+        }
+        match Signer::load(&self.cfg, how) {
+            Ok(signer) => {
+                if let Some(c) = &mut self.agent.client {
+                    c.sign(signer);
+                }
+                self.agent.signing = how;
+                self.toast(format!("The next calls are {}.", how.words()), ToastKind::Info);
+            }
+            Err(e) => self.toast(format!("{e}"), ToastKind::Error),
+        }
+    }
+
+    fn make_agent_key(&mut self) {
+        if identity::exists(&self.cfg) {
+            return self.toast("There is a key already. To replace it: llm agent identity new", ToastKind::Info);
+        }
+        self.agent.error = None;
+        match identity::create(&self.cfg) {
+            Ok(_) => {
+                self.toast("Made an agent key. Publish its public file, then press a.", ToastKind::Ok);
+                self.agent.reply = Some(Reply::note(identity::next_steps(&self.cfg) + " Press a to do that."));
+            }
+            Err(e) => self.toast(format!("{e}"), ToastKind::Error),
+        }
+    }
+
+    fn use_typed_preimage(&mut self) {
+        let typed = self.agent.preimage.value().to_string();
+        self.agent.preimage.clear();
+        let Some(order) = self.agent.order().cloned() else { return };
+        match order.proof(&typed) {
+            Some(proof) => self.send_agent_proof(order, proof),
+            None => self.toast("That is not the preimage of this invoice.", ToastKind::Error),
+        }
+    }
+
+    fn handle_agent_event(&mut self, ev: AgentEvent) {
+        match ev {
+            AgentEvent::Status(s) => {
+                self.agent.status = s;
+                return;
+            }
+            AgentEvent::Paid(order, proof) => {
+                self.agent.paying = false;
+                self.agent.paid = Some((*order, proof));
+                return;
+            }
+            AgentEvent::Tools(Ok((client, tools))) => {
+                self.toast(format!("{} tools.", tools.len()), ToastKind::Ok);
+                self.agent.client = Some(*client);
+                self.agent.tools = tools;
+                self.agent.select(0);
+            }
+            AgentEvent::Reply(Ok(reply)) => {
+                // The site answered on the payment, whichever way: sending the proof again changes nothing.
+                if reply.payment.is_some() {
+                    self.agent.paid = None;
+                }
+                self.agent.reply = Some(reply);
+            }
+            AgentEvent::Tools(Err(e)) | AgentEvent::Reply(Err(e)) => self.agent.error = Some(e),
+        }
+        self.agent.running = false;
+        self.agent.paying = false;
+        self.agent_handle = None;
+    }
+
+    fn edit_agent_field(&mut self, field: AgentField) {
+        self.agent.field = field;
+        self.mode = InputMode::Editing;
+    }
+
+    fn handle_agent_key(&mut self, key: KeyEvent) {
+        match key.code {
+            KeyCode::Char('J') | KeyCode::PageDown => self.agent.scroll += 5,
+            KeyCode::Char('K') | KeyCode::PageUp => self.agent.scroll = self.agent.scroll.saturating_sub(5),
+            KeyCode::Char('Q') if self.agent.invoice().is_some() => self.agent.show_qr = true,
+            KeyCode::Esc if self.agent.paying => self.toast("Your wallet is paying: this can't be stopped here.", ToastKind::Warn),
+            KeyCode::Esc if self.agent.running => {
+                if let Some(h) = self.agent_handle.take() {
+                    h.abort();
+                }
+                self.agent.running = false;
+                self.toast("Stopped.", ToastKind::Info);
+            }
+            _ if self.agent.running => self.toast("Still working. Esc stops it.", ToastKind::Info),
+            KeyCode::Char('r') => self.start_agent_connect(),
+            KeyCode::Char('u') => self.edit_agent_field(AgentField::Site),
+            KeyCode::Char('e') => self.edit_agent_field(AgentField::Args),
+            KeyCode::Char('s') => self.set_agent_signing(self.agent.signing.next()),
+            KeyCode::Char('g') => self.make_agent_key(),
+            KeyCode::Char('a') => {
+                self.agent.address.set_value(identity::address(&self.cfg).unwrap_or_default());
+                self.edit_agent_field(AgentField::Address);
+            }
+            KeyCode::Char('n') => {
+                self.agent.network = match self.agent.network {
+                    Network::Testnet3 => Network::Mainnet,
+                    Network::Mainnet => Network::Testnet3,
+                };
+                // Terms were read for the other network.
+                self.agent.reply = None;
+                self.toast(format!("Payments use {}.", agent::money(self.agent.network)), ToastKind::Warn);
+            }
+            KeyCode::Down | KeyCode::Char('j') => self.agent.select(self.agent.selected + 1),
+            KeyCode::Home => self.agent.select(0),
+            KeyCode::End => self.agent.select(self.agent.tools.len().saturating_sub(1)),
+            KeyCode::Up | KeyCode::Char('k') => self.agent.select(self.agent.selected.saturating_sub(1)),
+            KeyCode::Enter | KeyCode::Char('c') => self.start_agent_call(),
+            KeyCode::Char('i') if self.agent.order().is_some() => self.edit_agent_field(AgentField::Preimage),
+            KeyCode::Char('p') => {
+                if let Some((order, proof)) = self.agent.paid.clone() {
+                    self.send_agent_proof(order, proof);
+                } else if let Some(order) = self.agent.order().cloned() {
+                    if self.agent.wallet.is_some() {
+                        self.open_modal(Modal::Pay(Box::new(order)));
+                    } else {
+                        self.toast("Set LLM_PAY_COMMAND to pay from here, or use Q and i.", ToastKind::Warn);
+                    }
+                } else {
+                    self.toast("Nothing to pay: call a paid tool first.", ToastKind::Info);
+                }
+            }
+            _ => {}
+        }
     }
 
     pub fn open_model_picker(&mut self, target: ModelPickerTarget) {
@@ -1349,6 +1583,7 @@ impl App {
                     self.toast(msg, if cancelled { ToastKind::Warn } else { ToastKind::Ok });
                 }
             },
+            AppEvent::Agent(ev) => self.handle_agent_event(ev),
             AppEvent::EvalFinished(res) => {
                 self.bench_eval.eval_running = false;
                 self.bench_eval.eval_step_pause = None;
@@ -1383,6 +1618,14 @@ impl App {
             return;
         };
         match modal {
+            Modal::Pay(order) => match key.code {
+                KeyCode::Char('y') | KeyCode::Char('Y') => {
+                    self.mode = InputMode::Normal;
+                    self.start_agent_payment(*order);
+                }
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => self.mode = InputMode::Normal,
+                _ => self.modal = Some(Modal::Pay(order)),
+            },
             Modal::Help => {
                 if matches!(key.code, KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') | KeyCode::Enter) {
                     self.mode = InputMode::Normal;
@@ -1706,6 +1949,27 @@ impl App {
                 }
                 _ => {}
             },
+            Tab::Agent => match key.code {
+                KeyCode::Enter => {
+                    self.mode = InputMode::Normal;
+                    match self.agent.field {
+                        AgentField::Preimage => self.use_typed_preimage(),
+                        AgentField::Address => match identity::set_address(&self.cfg, self.agent.address.value()) {
+                            Ok(()) => self.set_agent_signing(Signing::On),
+                            Err(e) => self.toast(format!("{e}"), ToastKind::Error),
+                        },
+                        AgentField::Site | AgentField::Args => {}
+                    }
+                }
+                KeyCode::Backspace => self.agent.input_mut().backspace(),
+                KeyCode::Delete => self.agent.input_mut().delete(),
+                KeyCode::Left => self.agent.input_mut().move_left(),
+                KeyCode::Right => self.agent.input_mut().move_right(),
+                KeyCode::Home => self.agent.input_mut().home(),
+                KeyCode::End => self.agent.input_mut().end(),
+                KeyCode::Char(c) => self.agent.input_mut().insert_char(c),
+                _ => {}
+            },
             _ => {
                 self.mode = InputMode::Normal;
             }
@@ -1713,6 +1977,10 @@ impl App {
     }
 
     fn handle_normal_key(&mut self, key: KeyEvent) {
+        if self.agent.show_qr {
+            self.agent.show_qr = false;
+            return;
+        }
         // Global tab shortcuts
         match key.code {
             KeyCode::Char('1') => { self.tab = Tab::Dashboard; return; }
@@ -1722,6 +1990,7 @@ impl App {
             KeyCode::Char('5') => { self.tab = Tab::AnalyzeOcr; return; }
             KeyCode::Char('6') => { self.tab = Tab::BenchEval; return; }
             KeyCode::Char('7') => { self.tab = Tab::Settings; return; }
+            KeyCode::Char('8') => { self.tab = Tab::Agent; return; }
             KeyCode::Tab => { self.tab = self.tab.next(); return; }
             KeyCode::BackTab => { self.tab = self.tab.prev(); return; }
             KeyCode::Char('?') => { self.open_modal(Modal::Help); return; }
@@ -1750,6 +2019,7 @@ impl App {
             Tab::AnalyzeOcr => self.handle_analyze_ocr_key(key),
             Tab::BenchEval => self.handle_bench_eval_key(key),
             Tab::Settings => self.handle_settings_key(key),
+            Tab::Agent => self.handle_agent_key(key),
         }
     }
 
@@ -2321,12 +2591,12 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn test_app() -> App {
-        let cfg = AppConfig {
+    pub fn test_config() -> AppConfig {
+        AppConfig {
             home_dir: PathBuf::from("/tmp"),
             llm_home: PathBuf::from("/tmp/llm-test"),
             models_dir: PathBuf::from("/tmp/llm-test/models"),
@@ -2341,7 +2611,11 @@ mod tests {
             capture_mb: "64".into(),
             log_level: "warn".into(),
             unload_nvidia_drm: false,
-        };
+        }
+    }
+
+    fn test_app() -> App {
+        let cfg = test_config();
         let api = ApiClient::new(&cfg, None);
         let (tx, _rx) = mpsc::unbounded_channel();
         App::new(cfg, api, tx, Tab::Dashboard)
@@ -2358,7 +2632,7 @@ mod tests {
         assert_eq!(Tab::from_str_name("eval"), Some(Tab::BenchEval));
         assert_eq!(Tab::from_str_name("nope"), None);
         assert_eq!(Tab::Dashboard.next(), Tab::Models);
-        assert_eq!(Tab::Dashboard.prev(), Tab::Settings);
+        assert_eq!(Tab::Dashboard.prev(), Tab::Agent);
 
         let mut app = test_app();
         app.handle_key(key(KeyCode::Char('3')));
@@ -2408,5 +2682,107 @@ mod tests {
         assert!(matches!(app.modal, Some(Modal::Confirm { .. })));
         app.handle_key(key(KeyCode::Char('y')));
         assert!(app.should_quit);
+    }
+
+    /// Take the app's own events until its agent step has ended.
+    async fn settle(app: &mut App, rx: &mut mpsc::UnboundedReceiver<AppEvent>) {
+        while app.agent.running {
+            let ev = tokio::time::timeout(Duration::from_secs(10), rx.recv()).await.expect("in time").unwrap();
+            app.handle_event(ev);
+        }
+    }
+
+    fn screen(app: &App, w: u16, h: u16) -> String {
+        let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
+        t.draw(|f| crate::tui::ui::draw(f, app)).unwrap();
+        let b = t.backend().buffer().clone();
+        (0..h).map(|y| (0..w).map(|x| b[(x, y)].symbol()).collect::<String>() + "\n").collect()
+    }
+
+    #[tokio::test]
+    async fn test_agent_pays_only_on_y() {
+        use crate::agent::tests::{preimage, site};
+        let (url, seen) = site().await;
+        let mut app = test_app();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        app.event_tx = tx;
+        app.agent.site.set_value(url);
+        app.agent.network = Network::Testnet3;
+        app.agent.wallet = Some(format!("echo {}", preimage()));
+
+        app.handle_key(key(KeyCode::Char('8')));
+        assert_eq!(app.tab, Tab::Agent);
+        assert!(seen.lock().unwrap().is_empty(), "no network before it is asked for");
+        app.handle_key(key(KeyCode::Char('r')));
+        settle(&mut app, &mut rx).await;
+        app.handle_key(key(KeyCode::Enter));
+        settle(&mut app, &mut rx).await;
+        assert!(app.agent.order().is_some());
+        for (w, h) in [(80, 24), (120, 40)] {
+            assert!(screen(&app, w, h).contains("100 sats"));
+        }
+
+        app.handle_key(key(KeyCode::Char('p')));
+        assert!(matches!(app.modal, Some(Modal::Pay(_))));
+        let s = screen(&app, 80, 24);
+        assert!(s.contains("[y]") && s.contains("Time left") && s.contains("test money"), "{s}");
+        app.handle_key(key(KeyCode::Enter));
+        assert!(matches!(app.modal, Some(Modal::Pay(_))), "Enter is not a yes to money");
+        app.handle_key(key(KeyCode::Esc));
+        assert!(!app.agent.running && app.modal.is_none());
+
+        // The QR code needs room, and any key leaves it.
+        app.handle_key(key(KeyCode::Char('Q')));
+        assert!(screen(&app, 80, 24).contains("too small"));
+        assert!(screen(&app, 120, 50).contains("▀"));
+        app.handle_key(key(KeyCode::Char('q')));
+        assert!(!app.agent.show_qr && !app.should_quit);
+
+        app.handle_key(key(KeyCode::Char('p')));
+        app.handle_key(key(KeyCode::Char('y')));
+        app.handle_key(key(KeyCode::Esc));
+        assert!(app.agent.running, "a payment on its way is not stopped");
+        settle(&mut app, &mut rx).await;
+        assert!(app.agent.paid.is_none());
+        assert!(screen(&app, 80, 24).contains("Paid. The site took the payment"));
+    }
+
+    #[tokio::test]
+    async fn test_agent_takes_a_typed_preimage_and_keeps_it_for_its_site() {
+        use crate::agent::tests::{preimage, site};
+        let (url, _) = site().await;
+        let mut app = test_app();
+        let (tx, mut rx) = mpsc::unbounded_channel();
+        app.event_tx = tx;
+        app.agent.site.set_value(url.clone());
+        app.agent.network = Network::Testnet3;
+        app.agent.wallet = None;
+        app.tab = Tab::Agent;
+        app.handle_key(key(KeyCode::Char('r')));
+        settle(&mut app, &mut rx).await;
+        app.handle_key(key(KeyCode::Enter));
+        settle(&mut app, &mut rx).await;
+        app.handle_key(key(KeyCode::Char('i')));
+        "nonsense".chars().for_each(|c| app.handle_key(key(KeyCode::Char(c))));
+        app.handle_key(key(KeyCode::Enter));
+        assert!(!app.agent.running && app.agent.paid.is_none());
+
+        // Another site never sees the proof.
+        let order = app.agent.order().unwrap().clone();
+        let proof = order.proof(&preimage()).unwrap();
+        let (other, seen) = site().await;
+        app.agent.site.set_value(other);
+        app.handle_key(key(KeyCode::Char('r')));
+        settle(&mut app, &mut rx).await;
+        app.send_agent_proof(order, proof);
+        assert!(!app.agent.running && app.agent.paid.is_some());
+        assert_eq!(seen.lock().unwrap().len(), 2);
+        // Back at the first, p sends it.
+        app.agent.site.set_value(url);
+        app.handle_key(key(KeyCode::Char('r')));
+        settle(&mut app, &mut rx).await;
+        app.handle_key(key(KeyCode::Char('p')));
+        settle(&mut app, &mut rx).await;
+        assert!(app.agent.paid.is_none());
     }
 }

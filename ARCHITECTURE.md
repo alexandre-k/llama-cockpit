@@ -42,7 +42,7 @@
 
 ```text
 src/
-├── main.rs            Clap CLI parser (22 subcommands) & async Tokio entry point
+├── main.rs            Clap CLI parser (23 subcommands) & async Tokio entry point
 ├── config.rs          AppConfig, 32-entry CATALOG, model discovery, write_config(),
 │                      API key & context window management (CLI + silent APIs)
 ├── api.rs             ApiClient, SSE streaming (stream_chat & stream_chat_with_events),
@@ -63,6 +63,10 @@ src/
 ├── explain.rs         Regex error classifier with catalog-aware vision fixes
 ├── orphans.rs         Read-only GGUF metadata parser, SHA-256 duplicate finder,
 │                      projector ownership matcher & Ollama store inspector
+├── agent.rs           MCP client, x402 (Bitcoin Lightning) terms and proofs, wallet command,
+│                      plain Lightning invoices, QR codes (tests in agent/tests.rs)
+├── identity.rs        The agent's signing key, public key file and HTTP Message Signatures
+│                      (tests in identity/tests.rs)
 └── tui/
     ├── mod.rs         TerminalGuard, panic hook, InputReader thread, tokio::select! loop,
     │                  interactive suspend/resume for sudo modprobe
@@ -79,7 +83,8 @@ src/
         ├── logs.rs          Tab 4: Watch / Errors / History-Show split pane
         ├── analyze_ocr.rs   Tab 5: Analyze & OCR forms + live streaming output viewers
         ├── bench_eval.rs    Tab 6: Bench results + Eval config/progress/tables/step bar
-        └── settings.rs      Tab 7: API key controls & read-only env/paths table
+        ├── settings.rs      Tab 7: API key controls & read-only env/paths table
+        └── agent.rs         Tab 8: a site's tools, calls, payment terms & invoice QR code
 
 docs/
 └── assets/                README screenshots (`*.png`) and demo recordings (`demo.gif`, `demo.mp4`)
@@ -103,6 +108,9 @@ $LLM_HOME/ (default: ~/llm)
 ├── default-model               current default model ID
 ├── ctx.conf                    per-model context overrides: "<id> <tokens>"
 ├── api-key                     Bearer token (chmod 0600)
+├── agent-key.json              the agent's private signing key (chmod 0600)
+├── agent-keys-public.json      its public key (JWK Set), ready to publish
+├── agent-address               https address where that file is published
 ├── no-key                      presence disables API key auth
 ├── analyses/
 │   └── analysis_YYYYMMDD_HHMMSS.md
@@ -129,6 +137,7 @@ While the TUI is running in alternate-screen/raw mode, any direct write to `stdo
   - `analyze.rs`: `run_analyze_streaming()` emitting `AnalyzeEvent`.
   - `ocr.rs`: `run_ocr_streaming()` emitting `OcrEvent` (image prep offloaded to `spawn_blocking`).
   - `eval.rs`: `run_bench_streaming()` emitting `BenchEvent`, `run_eval_streaming()` emitting `EvalEvent` with `cancel_rx` (`oneshot`) and `step_rx` (`mpsc`).
+  - `agent.rs`: `Client::connect()`, `Client::call()` returning a typed `Reply`, `pay_and_call()` emitting `AgentEvent`.
 
 ## TUI Runtime Architecture
 
@@ -137,12 +146,25 @@ While the TUI is running in alternate-screen/raw mode, any direct write to `stdo
 - **Event loop:** `src/tui/mod.rs` drives rendering and state updates from one `tokio::select!` loop combining `AppEvent` channel receives (draining bursts before redraw), a 120 ms UI/spinner tick, and a 2 s status/refresh tick. Dedicated background tasks push `MonitorSnapshot` every 2 s and stream `/api/events` into `Logs -> Watch`.
 - **Mode gating (`InputMode`):**
   - `Modal` captures all keys (`Esc` closes; `Enter`/`y`/`n` confirms; `CtxEdit` edits input; list/text modals scroll).
-  - `Editing` sends all printable characters directly to the active text widget (`Models` filter, `Chat` composer, `Analyze/OCR` fields) so typing `q`, `1`–`7`, `j`, `k`, or `?` never triggers navigation or quits. `Esc` returns to `Normal` (or cancels an active Chat stream).
-  - `Normal` handles global navigation (`1`–`7`, `Tab`/`Shift+Tab`, `?`, `q`) and delegates remaining keys to the active tab.
+  - `Editing` sends all printable characters directly to the active text widget (`Models` filter, `Chat` composer, `Analyze/OCR` and `Agent` fields) so typing `q`, `1`–`8`, `j`, `k`, or `?` never triggers navigation or quits. `Esc` returns to `Normal` (or cancels an active Chat stream).
+  - `Normal` handles global navigation (`1`–`8`, `Tab`/`Shift+Tab`, `?`, `q`) and delegates remaining keys to the active tab.
   - `Ctrl+C` always requests clean shutdown.
 - **Managed `llama-swap` lifecycle:** Starting the server from the TUI spawns `llama-swap` with `stdout`/`stderr` piped into an in-app ring buffer (`VecDeque<String>`, max 300 lines) and `kill_on_drop(true)`. On stop or exit, the TUI sends `SIGTERM`, waits up to 5 s, and then kills the child.
 - **Interactive `sudo` handling:** When starting the server from the TUI while `nvidia_uvm` is unloaded, a confirmation modal offers to suspend the TUI (pause `InputReader`, leave alternate screen, disable raw mode), run `install::gpu_on()` interactively so `sudo` prompts behave normally, resume/clear the TUI, and then launch `llama-swap`. `run_install_progress()` never invokes `sudo` directly.
-- **Responsive layout & CJK text:** Widths `< 100` columns collapse side-by-side gauges and split panes into stacked layouts and shorten tab labels (usable down to `80x24`). `src/tui/text.rs` calculates East Asian wide/combining display widths so wrapping, truncation, and cursor placement stay aligned for Japanese/Chinese/Korean text.
+- **Responsive layout & CJK text:** Widths `< 100` columns collapse side-by-side gauges and split panes into stacked layouts, and widths `< 108` shorten tab labels (usable down to `80x24`). `src/tui/text.rs` calculates East Asian wide/combining display widths so wrapping, truncation, and cursor placement stay aligned for Japanese/Chinese/Korean text.
+
+## Agent Payments (`src/agent.rs`)
+
+- **Protocol:** x402 v2, scheme `exact` on Bitcoin Lightning. The shared `mcp-open-access` crate reads the terms and checks them against the call; the same crate makes them on Agent News' side.
+- **Flow:** call → the site answers with an invoice bound to this call → checks → you say `y` → the wallet command pays and prints the preimage → the same call again with the proof in `_meta["x402/payment"]` → the site's receipt.
+- **Money rules:** testnet3 unless mainnet is named, and a misspelt network is never mainnet. Only `y` pays; `Enter` doesn't. A payment on its way can't be cancelled from here. A proof goes only to the site it was made for (no redirects), is kept until that site answers on it, and is never printed.
+- **No keys:** the wallet is another program (`LLM_PAY_COMMAND`, started without a shell, its output captured) or the user's phone.
+
+## Agent Identity (`src/identity.rs`)
+
+- **Signature:** Ed25519 HTTP Message Signatures (RFC 9421) with the tag `web-bot-auth`, over the site's address, the agent's address and the body's digest, good for five minutes and with a new nonce each time. So a signature can't be moved to another site, agent or call.
+- **Every request is signed** when signing is on, payment proofs included. `Signing::Bad` flips one bit, to see a site refuse it.
+- **Check:** the site's answer is read from `_meta["<site>/identity"]`. The tests hold the signature against `mcp-open-access`' own check, which Agent News runs.
 
 ## Config Generation (`src/config.rs::write_config`)
 

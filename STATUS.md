@@ -12,7 +12,7 @@ Current implementation, verification, and known limitations for `llama-cockpit` 
 
 ## Feature Coverage Matrix
 
-All **22 CLI subcommands** and all **7 TUI tabs** are implemented and share backend logic:
+All **23 CLI subcommands** and all **8 TUI tabs** are implemented and share backend logic:
 
 | CLI Subcommand | TUI Tab / View | Status |
 | --- | --- | --- |
@@ -37,13 +37,16 @@ All **22 CLI subcommands** and all **7 TUI tabs** are implemented and share back
 | `bench [NAME]` | `6 Bench/Eval -> Bench` | Complete |
 | `eval [suite] [--models] [--judge] [--pairs] [--fast] [--step] [--no-run]` | `6 Bench/Eval -> Eval` | Complete |
 | `key [show\|on\|off\|new]` | `7 Settings` (`v`, `o`, `f`, `n` with confirms) | Complete |
-| `tui [--tab TAB]` | Entry point for all 7 tabs | Complete |
+| `agent tools\|call\|tip` | `8 Agent` (`r`, `Enter`, `p` with confirm, `Q`, `i`) | Complete |
+| `agent identity new\|show\|address\|check` | `8 Agent` (`g`, `a`, `s`) | Complete |
+| `tui [--tab TAB]` | Entry point for all 8 tabs | Complete |
 
 ## Verification Summary
 
 | Check | Result | Notes |
 | --- | --- | --- |
-| `cargo test` | **12 passed, 0 failed, 0 warnings** | Re-verified after renaming package/user-agent metadata to `llama-cockpit`. Covers `config`, `eval`, `tui::text`, and `tui::app`. |
+| `cargo test` | **24 passed, 0 failed, 0 warnings** | Covers `config`, `eval`, `tui::text`, `tui::app`, `agent` (paying a stand-in site) and `identity` (against Agent News' own signature check). |
+| Agent payments, end to end | **Passed with stand-ins** | `llm agent` and the Agent tab (`80x24`, `120x50`) against a local Agent News, with stand-ins for its Lightning node, BTCPay and the wallet: x402 tip, declined tip, wrong network, donation invoice, past-limit invoice paid and repeated, signed tip. **Not run:** a real Lightning payment on testnet3 or mainnet, and a signature recognised by a live site. |
 | `cargo build --release` | **Succeeded (0 errors, 0 warnings)** | Built `target/release/llm` cleanly after rename with `RUSTC_WRAPPER="" RUSTFLAGS="-C link-arg=-fuse-ld=bfd" CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=cc` (because `~/.cargo/config.toml` references `sccache`/`clang`/`mold` absent from sandbox PATH). |
 | Docs & media assets | **Generated & verified** | Captured 7 TUI screenshots (`docs/assets/*.png`) plus `demo.gif` and `demo.mp4` from the real `llm tui` binary against an isolated mock `llama-swap` server with sample data. |
 | CLI smoke checks | **Passed** | Verified `llm --help`, `llm tui --help`, `llm status`, `llm cleanup` (read-only against 8 models / 5 projectors), and `llm models` (with writable `LLM_HOME`). |
