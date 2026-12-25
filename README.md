@@ -31,7 +31,7 @@ Running local models shouldn't mean juggling Docker compose files, fragile Pytho
 
 - **Zero-boilerplate setup** — `llm install` fetches the latest `llama.cpp` CUDA build and `llama-swap`, generates an API key, verifies `nvidia_uvm`, and downloads a ready-to-run default model.
 - **On-demand model switching** — serve multiple GGUFs behind one OpenAI-compatible LAN endpoint (`http://<lan-ip>:9931/v1`) and built-in web UI (`/ui`), with automatic idle unloading.
-- **Keyboard-first cockpit + scriptable CLI** — every single one of the **22 CLI subcommands** lives inside a responsive **7-tab Ratatui TUI** usable all the way down to `80×24`.
+- **Keyboard-first cockpit + scriptable CLI** — every single one of the **23 CLI subcommands** lives inside a responsive **8-tab Ratatui TUI** usable all the way down to `80×24`.
 - **Smart defaults, zero lock-in** — auto-pairs `mmproj` vision projectors, Jinja chat templates, Q8_0 KV cache, and family-specific sampling flags, while leaving `~/llm/config.custom.yaml` untouched whenever you want to hand-tune.
 
 ---
@@ -116,7 +116,7 @@ llm install            # downloads llama.cpp (CUDA), llama-swap, API key, and de
 ### 3. Launch the cockpit
 
 ```bash
-llm tui                # open the full-screen 7-tab interactive dashboard
+llm tui                # open the full-screen 8-tab interactive dashboard
 ```
 
 Or run headless from the CLI:
@@ -138,7 +138,7 @@ llm chat               # start a streaming terminal chat
 
 ## Interactive TUI (`llm tui`)
 
-Jump straight to any tab with `llm tui --tab dashboard|models|chat|logs|analyze|bench|settings`.
+Jump straight to any tab with `llm tui --tab dashboard|models|chat|logs|analyze|bench|settings|agent`.
 
 | Tab | View | Key Highlights |
 | --- | --- | --- |
@@ -149,15 +149,16 @@ Jump straight to any tab with `llm tui --tab dashboard|models|chat|logs|analyze|
 | `5` | **Analyze/OCR** | Streaming article analysis and OCR forms (`text`/`formula`/`table`/`latex`) with column split, crop, repeat-loop warnings, and `.tex` export |
 | `6` | **Bench/Eval** | 2-pass speed benchmark + multi-model/pair quality eval runner with `--judge`, `--fast`, `--no-run`, `--step` pause bar, and graceful cancel that still writes `report.html` |
 | `7` | **Settings** | API key status/reveal/on/off/rotate (with confirmations), effective environment/paths table, and config regeneration (`r`) |
+| `8` | **Agent** | Call an MCP site such as [Agent News](https://news.packetwraith.site) as an agent does, and test paying it: x402 over Bitcoin Lightning (test money unless you say mainnet) and plain Lightning invoices with a QR code |
 
-Global keys in `NORMAL` mode: `1`–`7` jump to tab · `Tab` / `Shift+Tab` cycle tabs · `?` help modal · `q` / `Ctrl+C` quit. Inside text inputs and the Chat composer, `EDIT` mode isolates all keys; press `Esc` to return to `NORMAL` mode (or cancel an active stream). See [HOWTO.md](HOWTO.md#7-tui-keybind-cheat-sheet) for the full cheat sheet.
+Global keys in `NORMAL` mode: `1`–`8` jump to tab · `Tab` / `Shift+Tab` cycle tabs · `?` help modal · `q` / `Ctrl+C` quit. Inside text inputs and the Chat composer, `EDIT` mode isolates all keys; press `Esc` to return to `NORMAL` mode (or cancel an active stream). See [HOWTO.md](HOWTO.md#8-tui-keybind-cheat-sheet) for the full cheat sheet.
 
 ---
 
 ## CLI Reference
 
 <details>
-<summary><b>Click to expand all 22 CLI subcommands</b></summary>
+<summary><b>Click to expand all 23 CLI subcommands</b></summary>
 
 ```bash
 llm                          # install llama.cpp + llama-swap (skips existing)
@@ -182,6 +183,9 @@ llm errors [--last N] [--watch] # recent failed requests with explanations and f
 llm cleanup                  # inspect unused/duplicate GGUF & projector files (deletes nothing)
 llm status                   # show versions, model count, default, server status, disk use
 llm diag                     # inspect recent ggml-org/llama.cpp Linux release assets
+llm agent tools              # list an MCP site's tools and prices (default: Agent News)
+llm agent call TOOL [JSON]   # call one; if it costs money, show the terms and ask before paying
+llm agent tip [SATS]         # thank Agent News with a small x402 tip
 llm tui [--tab TAB]          # full-screen interactive Ratatui dashboard covering all commands
 ```
 
@@ -201,6 +205,9 @@ llm tui [--tab TAB]          # full-screen interactive Ratatui dashboard coverin
 | `LLM_CAPTURE_MB` | `64` | In-memory request/response capture buffer size in MB (for `llm show`). |
 | `LLM_LOGLEVEL` | `warn` | `llama-swap` log level. |
 | `LLM_UNLOAD_NVIDIA_DRM` | unset (`0`) | Opt-in (`1`) for hybrid/Sway setups: runs `sudo modprobe -r nvidia_drm nvidia_modeset` when loading `nvidia_uvm`. |
+| `LLM_AGENT_SITE` | `https://news.packetwraith.site/mcp` | MCP address that `llm agent` and the Agent tab call. |
+| `LLM_PAY_NETWORK` | `testnet3` | Where x402 payments are made: `testnet3` (test money) or `mainnet` (real bitcoin). |
+| `LLM_PAY_COMMAND` | unset | Your wallet's command that pays a Lightning invoice and prints the preimage; `{invoice}` marks where the invoice goes. Unset: pay by hand with a QR code. |
 
 </details>
 
@@ -220,6 +227,7 @@ llm tui [--tab TAB]          # full-screen interactive Ratatui dashboard coverin
 - **Eval sandbox:** `llm eval` runs model-generated Python locally via `python3 -I` with basic Unix `rlimit` bounds (10 s CPU, 1 GB address space, 1 MB file size) and a 15 s wall-clock timeout — not a full container or VM sandbox. Pass `--no-run` (or toggle `N` in the TUI) for untrusted outputs.
 - **Hand-tuning:** Copy `~/llm/config.yaml` to `~/llm/config.custom.yaml` to keep manual overrides; `config.custom.yaml` is never overwritten.
 - **Secrets:** Never commit `~/llm/api-key`, `~/llm/config.yaml`, or `~/llm/evals/`.
+- **Payments:** the app holds no money and no wallet key. It runs your `LLM_PAY_COMMAND` only after you press `y` on the amount, the network and the receiver. Use a separate wallet with little in it.
 - **Read-only cleanup:** `llm cleanup` (and the TUI Cleanup view) never deletes files automatically.
 
 ## Documentation

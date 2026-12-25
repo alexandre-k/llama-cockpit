@@ -1,3 +1,4 @@
+use crate::agent::AgentEvent;
 use crate::analyze::AnalyzeEvent;
 use crate::api::{RunStats, StreamEvent};
 use crate::config::InstalledModelRow;
@@ -55,4 +56,7 @@ pub enum AppEvent {
     BenchFinished(Result<(), String>),
     Eval(EvalEvent),
     EvalFinished(Result<(), String>),
+
+    // Agent
+    Agent(AgentEvent),
 }

@@ -1,3 +1,4 @@
+mod agent;
 mod analyze;
 mod api;
 mod chat;
@@ -155,11 +156,40 @@ enum Commands {
     Status,
     /// Show recent llama.cpp Linux release assets from GitHub
     Diag,
+    /// Call an MCP site such as Agent News as an agent does, and pay what it asks
+    Agent {
+        /// The site's MCP address [env: LLM_AGENT_SITE]
+        #[arg(long, global = true)]
+        site: Option<String>,
+        /// testnet3 (test money) or mainnet (real bitcoin) [env: LLM_PAY_NETWORK]
+        #[arg(long, global = true)]
+        network: Option<String>,
+        #[command(subcommand)]
+        what: AgentCommands,
+    },
     /// Open the interactive full-screen terminal UI dashboard
     Tui {
-        /// Jump straight to a tab (dashboard, models, chat, logs, analyze, bench, settings)
+        /// Jump straight to a tab (dashboard, models, chat, logs, analyze, bench, settings, agent)
         #[arg(long)]
         tab: Option<String>,
+    },
+}
+
+#[derive(Subcommand)]
+enum AgentCommands {
+    /// List the site's tools and what they cost
+    Tools,
+    /// Call a tool; if it costs money, show the terms and ask before paying
+    Call {
+        tool: String,
+        /// The tool's arguments, as a JSON object
+        #[arg(default_value = "{}")]
+        args: String,
+    },
+    /// Thank Agent News with a small tip over x402
+    Tip {
+        /// How much, in satoshis (default: what the site suggests)
+        sats: Option<u64>,
     },
 }
 
@@ -212,6 +242,23 @@ async fn run() -> anyhow::Result<()> {
         Commands::Errors { last, watch } => watch::cmd_errors(&api, last, watch).await,
         Commands::Status => install::cmd_status(&cfg),
         Commands::Diag => install::cmd_diag().await,
+        Commands::Agent { site, network, what } => {
+            let mut set = agent::Settings::load()?;
+            if let Some(s) = site {
+                set.site = s;
+            }
+            if let Some(n) = network {
+                set.network = agent::parse_network(&n)?;
+            }
+            match what {
+                AgentCommands::Tools => agent::cmd_tools(&set.site).await,
+                AgentCommands::Call { tool, args } => agent::cmd_call(&set, &tool, &args).await,
+                AgentCommands::Tip { sats } => {
+                    let args = sats.map_or("{}".into(), |n| format!("{{\"amount_sats\": {n}}}"));
+                    agent::cmd_call(&set, "tip", &args).await
+                }
+            }
+        }
         Commands::Tui { tab } => tui::run_tui(cfg, api, tab.as_deref()).await,
     }
 }

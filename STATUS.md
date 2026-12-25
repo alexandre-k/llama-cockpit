@@ -12,7 +12,7 @@ Current implementation, verification, and known limitations for `llama-cockpit` 
 
 ## Feature Coverage Matrix
 
-All **22 CLI subcommands** and all **7 TUI tabs** are implemented and share backend logic:
+All **23 CLI subcommands** and all **8 TUI tabs** are implemented and share backend logic:
 
 | CLI Subcommand | TUI Tab / View | Status |
 | --- | --- | --- |
@@ -37,7 +37,8 @@ All **22 CLI subcommands** and all **7 TUI tabs** are implemented and share back
 | `bench [NAME]` | `6 Bench/Eval -> Bench` | Complete |
 | `eval [suite] [--models] [--judge] [--pairs] [--fast] [--step] [--no-run]` | `6 Bench/Eval -> Eval` | Complete |
 | `key [show\|on\|off\|new]` | `7 Settings` (`v`, `o`, `f`, `n` with confirms) | Complete |
-| `tui [--tab TAB]` | Entry point for all 7 tabs | Complete |
+| `agent tools\|call\|tip` | `8 Agent` (`r`, `Enter`, `p` with confirm, `Q`, `i`) | Complete |
+| `tui [--tab TAB]` | Entry point for all 8 tabs | Complete |
 
 ## Verification Summary
 

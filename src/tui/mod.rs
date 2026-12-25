@@ -165,7 +165,7 @@ pub async fn run_tui(cfg: AppConfig, api: ApiClient, tab_opt: Option<&str>) -> R
     let initial_tab = match tab_opt {
         Some(name) => Tab::from_str_name(name).ok_or_else(|| {
             anyhow::anyhow!(
-                "Unknown tab '{name}'. Options: dashboard, models, chat, logs, analyze, bench, settings"
+                "Unknown tab '{name}'. Options: dashboard, models, chat, logs, analyze, bench, settings, agent"
             )
         })?,
         None => Tab::Dashboard,
