@@ -11,6 +11,7 @@
 //! invoice and takes the preimage that your wallet gives you. Test money (testnet3) unless you say mainnet.
 
 use crate::config::{say, warn};
+use crate::identity::{self, Signer};
 use anyhow::{anyhow, bail, Result};
 use lightning_invoice::Bolt11Invoice;
 use mcp_open_access::x402_lightning::{self as x402, Network, Quote};
@@ -70,7 +71,7 @@ pub fn sats(msat: u64) -> String {
 }
 
 /// A site's text without control characters, which could draw over the terminal.
-fn clean(s: &str) -> String {
+pub fn clean(s: &str) -> String {
     s.chars().filter(|c| matches!(c, '\n' | '\t') || !c.is_control()).collect()
 }
 
@@ -92,10 +93,13 @@ pub struct Client {
     http: reqwest::Client,
     url: String,
     session: Option<String>,
+    signer: Option<Signer>,
+    /// Who the site said was calling, when the calls were signed.
+    pub identity: Option<(bool, String)>,
 }
 
 impl Client {
-    pub fn new(site: &str) -> Result<Self, String> {
+    pub fn new(site: &str, signer: Option<Signer>) -> Result<Self, String> {
         let url = reqwest::Url::parse(site.trim()).map_err(|_| format!("'{site}' is not an address such as {DEFAULT_SITE}"))?;
         if !matches!(url.scheme(), "https" | "http") {
             return Err("The site's address starts with https:// or http://".into());
@@ -108,7 +112,12 @@ impl Client {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| e.to_string())?;
-        Ok(Self { http, url: site.trim().to_string(), session: None })
+        Ok(Self { http, url: site.trim().to_string(), session: None, signer, identity: None })
+    }
+
+    /// Sign the next calls, or stop signing them.
+    pub fn sign(&mut self, signer: Option<Signer>) {
+        self.signer = signer;
     }
 
     pub fn url(&self) -> &str {
@@ -116,16 +125,19 @@ impl Client {
     }
 
     /// Say hello, and read the tools with their prices.
-    pub async fn connect(site: &str) -> Result<(Self, Vec<Tool>), String> {
-        let mut c = Self::new(site)?;
+    pub async fn connect(site: &str, signer: Option<Signer>) -> Result<(Self, Vec<Tool>), String> {
+        let mut c = Self::new(site, signer)?;
         let hello = json!({"protocolVersion": PROTOCOL, "capabilities": {}, "clientInfo": {"name": "llama-cockpit", "version": env!("CARGO_PKG_VERSION")}});
         let (_, session) = c.send("initialize", hello).await?;
         c.session = session;
         let (list, _) = c.send("tools/list", json!({})).await?;
-        let tools: Vec<Tool> = list["tools"].as_array().into_iter().flatten().filter_map(read_tool).collect();
+        c.identity = identity::read(&list);
+        let mut tools: Vec<Tool> = list["tools"].as_array().into_iter().flatten().filter_map(read_tool).collect();
         if tools.is_empty() {
             return Err("The site lists no tools.".into());
         }
+        // What costs money is what there is to test here.
+        tools.sort_by_key(|t| t.price.is_none());
         Ok((c, tools))
     }
 
@@ -150,6 +162,11 @@ impl Client {
             .header("mcp-protocol-version", PROTOCOL);
         if let Some(s) = &self.session {
             rb = rb.header("mcp-session-id", s);
+        }
+        if let (Some(s), Ok(url)) = (&self.signer, reqwest::Url::parse(&self.url)) {
+            for (k, v) in s.headers(&url, body.as_bytes()) {
+                rb = rb.header(k, v);
+            }
         }
         let r = rb.body(body).send().await.map_err(|e| {
             if e.is_timeout() { "The site did not answer in time.".into() } else { format!("Can't reach {}: {}", self.url, root_cause(&e)) }
@@ -241,6 +258,15 @@ pub struct Reply {
     pub ask: Option<Ask>,
     /// What the site says became of a payment, in words, and whether it was taken.
     pub payment: Option<(bool, String)>,
+    /// Who the site says was calling, and whether it is sure.
+    pub identity: Option<(bool, String)>,
+}
+
+impl Reply {
+    /// Words of the app's own, shown where an answer goes.
+    pub fn note(text: String) -> Self {
+        Self { text, failed: false, ask: None, payment: None, identity: None }
+    }
 }
 
 /// What the site wants to be paid.
@@ -326,7 +352,7 @@ fn read_reply(r: &Value, call: &Call, site: &str, network: Network) -> Reply {
         (_, true) => serde_json::to_string_pretty(data).unwrap_or_default(),
         _ => r["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n"),
     };
-    Reply { text: clean(&text), failed: r["isError"] == true, ask, payment: read_payment(r) }
+    Reply { text: clean(&text), failed: r["isError"] == true, ask, payment: read_payment(r), identity: identity::read(r) }
 }
 
 fn read_payment(r: &Value) -> Option<(bool, String)> {
@@ -388,7 +414,7 @@ async fn run_wallet(command: &str, order: &Order) -> Result<Proof, String> {
 
 #[derive(Debug)]
 pub enum AgentEvent {
-    Tools(Result<(Client, Vec<Tool>), String>),
+    Tools(Result<(Box<Client>, Vec<Tool>), String>),
     Status(String),
     /// Paid, and the site has yet to take it: keep this until it has.
     Paid(Box<Order>, Proof),
@@ -423,8 +449,8 @@ pub fn qr(invoice: &str) -> Option<Vec<String>> {
 
 // ----------------------------------------------------------------------------- the command line
 
-pub async fn cmd_tools(site: &str) -> Result<()> {
-    let (client, tools) = Client::connect(site).await.map_err(|e| anyhow!(e))?;
+pub async fn cmd_tools(site: &str, signer: Option<Signer>) -> Result<()> {
+    let (client, tools) = Client::connect(site, signer).await.map_err(|e| anyhow!(e))?;
     say(&format!("{} tools at {}", tools.len(), client.url()));
     for t in tools {
         let about: String = t.about.lines().next().unwrap_or("").chars().take(90).collect();
@@ -433,7 +459,7 @@ pub async fn cmd_tools(site: &str) -> Result<()> {
     Ok(())
 }
 
-fn ask_line(prompt: &str) -> Result<String> {
+pub fn ask_line(prompt: &str) -> Result<String> {
     print!("{prompt}");
     std::io::stdout().flush()?;
     let mut s = String::new();
@@ -451,7 +477,7 @@ fn print_invoice(invoice: &str) {
 }
 
 fn print_reply(r: &Reply) {
-    if let Some((ok, words)) = &r.payment {
+    for (ok, words) in [&r.identity, &r.payment].into_iter().flatten() {
         if *ok {
             say(words)
         } else {
@@ -461,9 +487,9 @@ fn print_reply(r: &Reply) {
     println!("{}", r.text);
 }
 
-pub async fn cmd_call(set: &Settings, tool: &str, args: &str) -> Result<()> {
+pub async fn cmd_call(set: &Settings, signer: Option<Signer>, tool: &str, args: &str) -> Result<()> {
     let call = Call::new(tool, args).map_err(|e| anyhow!(e))?;
-    let (client, _) = Client::connect(&set.site).await.map_err(|e| anyhow!(e))?;
+    let (client, _) = Client::connect(&set.site, signer).await.map_err(|e| anyhow!(e))?;
     let reply = client.call(&call, None, set.network).await.map_err(|e| anyhow!(e))?;
     let order = match &reply.ask {
         None => {

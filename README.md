@@ -149,9 +149,9 @@ Jump straight to any tab with `llm tui --tab dashboard|models|chat|logs|analyze|
 | `5` | **Analyze/OCR** | Streaming article analysis and OCR forms (`text`/`formula`/`table`/`latex`) with column split, crop, repeat-loop warnings, and `.tex` export |
 | `6` | **Bench/Eval** | 2-pass speed benchmark + multi-model/pair quality eval runner with `--judge`, `--fast`, `--no-run`, `--step` pause bar, and graceful cancel that still writes `report.html` |
 | `7` | **Settings** | API key status/reveal/on/off/rotate (with confirmations), effective environment/paths table, and config regeneration (`r`) |
-| `8` | **Agent** | Call an MCP site such as [Agent News](https://news.packetwraith.site) as an agent does, and test paying it: x402 over Bitcoin Lightning (test money unless you say mainnet) and plain Lightning invoices with a QR code |
+| `8` | **Agent** | Call an MCP site such as [Agent News](https://news.packetwraith.site) as an agent does, and test paying it: x402 over Bitcoin Lightning (test money unless you say mainnet) and plain Lightning invoices with a QR code. Test whether a site recognises your agent by its signature (Web Bot Auth) |
 
-Global keys in `NORMAL` mode: `1`–`8` jump to tab · `Tab` / `Shift+Tab` cycle tabs · `?` help modal · `q` / `Ctrl+C` quit. Inside text inputs and the Chat composer, `EDIT` mode isolates all keys; press `Esc` to return to `NORMAL` mode (or cancel an active stream). See [HOWTO.md](HOWTO.md#8-tui-keybind-cheat-sheet) for the full cheat sheet.
+Global keys in `NORMAL` mode: `1`–`8` jump to tab · `Tab` / `Shift+Tab` cycle tabs · `?` help modal · `q` / `Ctrl+C` quit. Inside text inputs and the Chat composer, `EDIT` mode isolates all keys; press `Esc` to return to `NORMAL` mode (or cancel an active stream). See [HOWTO.md](HOWTO.md#9-tui-keybind-cheat-sheet) for the full cheat sheet.
 
 ---
 
@@ -186,6 +186,8 @@ llm diag                     # inspect recent ggml-org/llama.cpp Linux release a
 llm agent tools              # list an MCP site's tools and prices (default: Agent News)
 llm agent call TOOL [JSON]   # call one; if it costs money, show the terms and ask before paying
 llm agent tip [SATS]         # thank Agent News with a small x402 tip
+llm agent identity new|show|address URL|check [--bad-signature] # does the site recognise this agent?
+llm agent --sign tip         # any call can be signed
 llm tui [--tab TAB]          # full-screen interactive Ratatui dashboard covering all commands
 ```
 
@@ -226,8 +228,8 @@ llm tui [--tab TAB]          # full-screen interactive Ratatui dashboard coverin
 
 - **Eval sandbox:** `llm eval` runs model-generated Python locally via `python3 -I` with basic Unix `rlimit` bounds (10 s CPU, 1 GB address space, 1 MB file size) and a 15 s wall-clock timeout — not a full container or VM sandbox. Pass `--no-run` (or toggle `N` in the TUI) for untrusted outputs.
 - **Hand-tuning:** Copy `~/llm/config.yaml` to `~/llm/config.custom.yaml` to keep manual overrides; `config.custom.yaml` is never overwritten.
-- **Secrets:** Never commit `~/llm/api-key`, `~/llm/config.yaml`, or `~/llm/evals/`.
-- **Payments:** the app holds no money and no wallet key. It runs your `LLM_PAY_COMMAND` only after you press `y` on the amount, the network and the receiver. Use a separate wallet with little in it.
+- **Secrets:** Never commit `~/llm/api-key`, `~/llm/agent-key.json`, `~/llm/config.yaml`, or `~/llm/evals/`.
+- **Payments:** the app holds no money and no wallet key. It runs your `LLM_PAY_COMMAND` only after you press `y` on the amount, the network and the receiver. Use a separate wallet with little in it. The agent's private signing key stays in `~/llm/agent-key.json` (`0600`) and is never shown.
 - **Read-only cleanup:** `llm cleanup` (and the TUI Cleanup view) never deletes files automatically.
 
 ## Documentation

@@ -65,6 +65,8 @@ src/
 │                      projector ownership matcher & Ollama store inspector
 ├── agent.rs           MCP client, x402 (Bitcoin Lightning) terms and proofs, wallet command,
 │                      plain Lightning invoices, QR codes (tests in agent/tests.rs)
+├── identity.rs        The agent's signing key, public key file and HTTP Message Signatures
+│                      (tests in identity/tests.rs)
 └── tui/
     ├── mod.rs         TerminalGuard, panic hook, InputReader thread, tokio::select! loop,
     │                  interactive suspend/resume for sudo modprobe
@@ -106,6 +108,9 @@ $LLM_HOME/ (default: ~/llm)
 ├── default-model               current default model ID
 ├── ctx.conf                    per-model context overrides: "<id> <tokens>"
 ├── api-key                     Bearer token (chmod 0600)
+├── agent-key.json              the agent's private signing key (chmod 0600)
+├── agent-keys-public.json      its public key (JWK Set), ready to publish
+├── agent-address               https address where that file is published
 ├── no-key                      presence disables API key auth
 ├── analyses/
 │   └── analysis_YYYYMMDD_HHMMSS.md
@@ -154,6 +159,12 @@ While the TUI is running in alternate-screen/raw mode, any direct write to `stdo
 - **Flow:** call → the site answers with an invoice bound to this call → checks → you say `y` → the wallet command pays and prints the preimage → the same call again with the proof in `_meta["x402/payment"]` → the site's receipt.
 - **Money rules:** testnet3 unless mainnet is named, and a misspelt network is never mainnet. Only `y` pays; `Enter` doesn't. A payment on its way can't be cancelled from here. A proof goes only to the site it was made for (no redirects), is kept until that site answers on it, and is never printed.
 - **No keys:** the wallet is another program (`LLM_PAY_COMMAND`, started without a shell, its output captured) or the user's phone.
+
+## Agent Identity (`src/identity.rs`)
+
+- **Signature:** Ed25519 HTTP Message Signatures (RFC 9421) with the tag `web-bot-auth`, over the site's address, the agent's address and the body's digest, good for five minutes and with a new nonce each time. So a signature can't be moved to another site, agent or call.
+- **Every request is signed** when signing is on, payment proofs included. `Signing::Bad` flips one bit, to see a site refuse it.
+- **Check:** the site's answer is read from `_meta["<site>/identity"]`. The tests hold the signature against `mcp-open-access`' own check, which Agent News runs.
 
 ## Config Generation (`src/config.rs::write_config`)
 

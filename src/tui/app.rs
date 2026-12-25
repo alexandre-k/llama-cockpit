@@ -1,8 +1,9 @@
-use crate::agent::{self, AgentEvent, Call, Client, Order, Proof};
+use crate::agent::{self, AgentEvent, Call, Client, Order, Proof, Reply};
 use crate::analyze::{self, AnalyzeEvent};
 use crate::api::{format_summary_plain, ApiClient, StreamEvent};
 use crate::config::{self, AppConfig, CATALOG};
 use crate::eval::{self, BenchEvent, EvalConfig, EvalEvent, DEFAULT_PAIRS};
+use crate::identity::{self, Signer, Signing};
 use crate::install::{self, DiagRelease, ProgressMsg};
 use crate::ocr::{self, OcrEvent};
 use crate::orphans;
@@ -953,10 +954,14 @@ impl App {
 
     fn start_agent_connect(&mut self) {
         let site = self.agent.site.value().trim().to_string();
+        let signer = match Signer::load(&self.cfg, self.agent.signing) {
+            Ok(s) => s,
+            Err(e) => return self.toast(format!("{e}"), ToastKind::Error),
+        };
         self.agent.client = None;
         self.agent.tools.clear();
         self.agent.reply = None;
-        self.spawn_agent("asking the site for its tools...", |_| async move { AgentEvent::Tools(Client::connect(&site).await) });
+        self.spawn_agent("asking the site for its tools...", |_| async move { AgentEvent::Tools(Client::connect(&site, signer).await.map(|(c, t)| (Box::new(c), t))) });
     }
 
     fn start_agent_call(&mut self) {
@@ -999,6 +1004,40 @@ impl App {
         });
     }
 
+    /// Sign the next calls, or not. Without a key or its address, ask for that first.
+    fn set_agent_signing(&mut self, how: Signing) {
+        if how != Signing::Off && !identity::exists(&self.cfg) {
+            return self.toast("There is no agent key yet: press g to make one.", ToastKind::Warn);
+        }
+        if how != Signing::Off && identity::address(&self.cfg).is_none() {
+            return self.edit_agent_field(AgentField::Address);
+        }
+        match Signer::load(&self.cfg, how) {
+            Ok(signer) => {
+                if let Some(c) = &mut self.agent.client {
+                    c.sign(signer);
+                }
+                self.agent.signing = how;
+                self.toast(format!("The next calls are {}.", how.words()), ToastKind::Info);
+            }
+            Err(e) => self.toast(format!("{e}"), ToastKind::Error),
+        }
+    }
+
+    fn make_agent_key(&mut self) {
+        if identity::exists(&self.cfg) {
+            return self.toast("There is a key already. To replace it: llm agent identity new", ToastKind::Info);
+        }
+        self.agent.error = None;
+        match identity::create(&self.cfg) {
+            Ok(_) => {
+                self.toast("Made an agent key. Publish its public file, then press a.", ToastKind::Ok);
+                self.agent.reply = Some(Reply::note(identity::next_steps(&self.cfg) + " Press a to do that."));
+            }
+            Err(e) => self.toast(format!("{e}"), ToastKind::Error),
+        }
+    }
+
     fn use_typed_preimage(&mut self) {
         let typed = self.agent.preimage.value().to_string();
         self.agent.preimage.clear();
@@ -1022,7 +1061,7 @@ impl App {
             }
             AgentEvent::Tools(Ok((client, tools))) => {
                 self.toast(format!("{} tools.", tools.len()), ToastKind::Ok);
-                self.agent.client = Some(client);
+                self.agent.client = Some(*client);
                 self.agent.tools = tools;
                 self.agent.select(0);
             }
@@ -1062,6 +1101,12 @@ impl App {
             KeyCode::Char('r') => self.start_agent_connect(),
             KeyCode::Char('u') => self.edit_agent_field(AgentField::Site),
             KeyCode::Char('e') => self.edit_agent_field(AgentField::Args),
+            KeyCode::Char('s') => self.set_agent_signing(self.agent.signing.next()),
+            KeyCode::Char('g') => self.make_agent_key(),
+            KeyCode::Char('a') => {
+                self.agent.address.set_value(identity::address(&self.cfg).unwrap_or_default());
+                self.edit_agent_field(AgentField::Address);
+            }
             KeyCode::Char('n') => {
                 self.agent.network = match self.agent.network {
                     Network::Testnet3 => Network::Mainnet,
@@ -1072,6 +1117,8 @@ impl App {
                 self.toast(format!("Payments use {}.", agent::money(self.agent.network)), ToastKind::Warn);
             }
             KeyCode::Down | KeyCode::Char('j') => self.agent.select(self.agent.selected + 1),
+            KeyCode::Home => self.agent.select(0),
+            KeyCode::End => self.agent.select(self.agent.tools.len().saturating_sub(1)),
             KeyCode::Up | KeyCode::Char('k') => self.agent.select(self.agent.selected.saturating_sub(1)),
             KeyCode::Enter | KeyCode::Char('c') => self.start_agent_call(),
             KeyCode::Char('i') if self.agent.order().is_some() => self.edit_agent_field(AgentField::Preimage),
@@ -1905,8 +1952,13 @@ impl App {
             Tab::Agent => match key.code {
                 KeyCode::Enter => {
                     self.mode = InputMode::Normal;
-                    if self.agent.field == AgentField::Preimage {
-                        self.use_typed_preimage();
+                    match self.agent.field {
+                        AgentField::Preimage => self.use_typed_preimage(),
+                        AgentField::Address => match identity::set_address(&self.cfg, self.agent.address.value()) {
+                            Ok(()) => self.set_agent_signing(Signing::On),
+                            Err(e) => self.toast(format!("{e}"), ToastKind::Error),
+                        },
+                        AgentField::Site | AgentField::Args => {}
                     }
                 }
                 KeyCode::Backspace => self.agent.input_mut().backspace(),
@@ -2539,12 +2591,12 @@ impl App {
 }
 
 #[cfg(test)]
-mod tests {
+pub mod tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn test_app() -> App {
-        let cfg = AppConfig {
+    pub fn test_config() -> AppConfig {
+        AppConfig {
             home_dir: PathBuf::from("/tmp"),
             llm_home: PathBuf::from("/tmp/llm-test"),
             models_dir: PathBuf::from("/tmp/llm-test/models"),
@@ -2559,7 +2611,11 @@ mod tests {
             capture_mb: "64".into(),
             log_level: "warn".into(),
             unload_nvidia_drm: false,
-        };
+        }
+    }
+
+    fn test_app() -> App {
+        let cfg = test_config();
         let api = ApiClient::new(&cfg, None);
         let (tx, _rx) = mpsc::unbounded_channel();
         App::new(cfg, api, tx, Tab::Dashboard)
@@ -2659,7 +2715,6 @@ mod tests {
         assert!(seen.lock().unwrap().is_empty(), "no network before it is asked for");
         app.handle_key(key(KeyCode::Char('r')));
         settle(&mut app, &mut rx).await;
-        app.handle_key(key(KeyCode::Char('j')));
         app.handle_key(key(KeyCode::Enter));
         settle(&mut app, &mut rx).await;
         assert!(app.agent.order().is_some());
@@ -2705,7 +2760,6 @@ mod tests {
         app.tab = Tab::Agent;
         app.handle_key(key(KeyCode::Char('r')));
         settle(&mut app, &mut rx).await;
-        app.agent.select(1);
         app.handle_key(key(KeyCode::Enter));
         settle(&mut app, &mut rx).await;
         app.handle_key(key(KeyCode::Char('i')));

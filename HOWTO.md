@@ -208,7 +208,28 @@ Use a wallet of its own with little in it. If the wallet says nothing, look ther
 
 **Plain Lightning invoices** (from `donate`, or past Agent News' daily limits) are only shown. Pay with any wallet. For a limit, make the same call again: the answer then says that the payment was found. A site doesn't report back on a donation.
 
-## 8. TUI Keybind Cheat Sheet
+## 8. Testing Agent Identification
+
+An agent can sign its calls so that a site knows who it is ([Web Bot Auth](https://datatracker.ietf.org/doc/draft-ietf-webbotauth-httpsig-protocol/)): the site reads the agent's public key at an https address and checks the signature with it.
+
+1. Make a key pair: `llm agent identity new` (or `g` in tab `8`).
+2. Publish `~/llm/agent-keys-public.json`. Any https address that answers without a redirect will do: a file in a public GitHub repository (its **Raw** address), a public gist's **Raw** address, or your own site. No server is needed.
+3. Say where it is: `llm agent identity address https://…` (or `a`).
+4. Try it:
+
+```bash
+llm agent identity check                 # signs a harmless call: "The site recognised this agent: https://…"
+llm agent identity check --bad-signature # a wrong signature: refused, and the call is answered as anyone's
+llm agent --sign tip                     # signed and paid in one call
+```
+
+In the tab, `s` signs the next calls, signs them wrongly on purpose, or stops.
+
+`check` also reads your address the way a site does and says if the key isn't there. A site keeps what it read: up to an hour for a key it found, and five minutes for one it didn't. After publishing a new key, wait that long.
+
+The private key is `~/llm/agent-key.json`, readable by you only. If it leaks, run `llm agent identity new` and publish the new public file over the old one.
+
+## 9. TUI Keybind Cheat Sheet
 
 Jump straight to any tab with `llm tui --tab dashboard|models|chat|logs|analyze|bench|settings|agent`.
 
@@ -241,9 +262,9 @@ Jump straight to any tab with `llm tui --tab dashboard|models|chat|logs|analyze|
   - *Bench:* `m` Model picker · `r`/`Enter` Run · `Esc` Cancel.
   - *Eval:* `s` Cycle suite · `J` Judge picker · `f` Toggle `--fast` · `N` Toggle `--no-run` · `S` Toggle `--step` · `v` Switch config section · `h`/`l` Move cursor · `Space` Toggle model/pair · `r` Run · `j`/`k` Scroll items · `Esc` Stop & write report. *(During `--step` pause: `Enter` next test, `Esc` stop & write report.)*
 - **7 Settings:** `v` Reveal/mask API key · `o` Turn on · `f` Turn off (confirm) · `n` Rotate key (confirm) · `r` Regenerate `config.yaml` & `models.txt`.
-- **8 Agent:** `r` Load the site's tools · `j`/`k` Select · `e` Edit arguments · `Enter`/`c` Call · `p` Pay with your wallet command (then only `y` pays), or send a proof again · `Q` QR code · `i` Paste a preimage · `n` Switch testnet3/mainnet · `u` Edit the site · `J`/`K` Scroll · `Esc` Stop (not while a payment is on its way).
+- **8 Agent:** `r` Load the site's tools · `j`/`k` Select · `e` Edit arguments · `Enter`/`c` Call · `p` Pay with your wallet command (then only `y` pays), or send a proof again · `Q` QR code · `i` Paste a preimage · `n` Switch testnet3/mainnet · `u` Edit the site · `s` Sign the calls (off / on / wrong on purpose) · `g` Make a signing key · `a` Its public address · `Home`/`End` First/last tool · `J`/`K` Scroll · `Esc` Stop (not while a payment is on its way).
 
-## 9. Troubleshooting
+## 10. Troubleshooting
 
 | Symptom | Cause / Fix |
 | --- | --- |

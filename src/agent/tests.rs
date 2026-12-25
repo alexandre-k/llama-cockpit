@@ -100,10 +100,10 @@ fn test_money_is_a_test_unless_asked() {
 #[tokio::test]
 async fn test_pays_and_repeats_the_same_call() {
     let (url, seen) = site().await;
-    let (client, tools) = Client::connect(&url).await.unwrap();
-    assert_eq!(tools[0].args, r#"{"n":1,"topic":"ai"}"#);
-    assert_eq!(tools[0].price, None);
-    assert_eq!(tools[1].price.as_deref(), Some("100 sats · testnet3"));
+    let (client, tools) = Client::connect(&url, None).await.unwrap();
+    assert_eq!(tools[1].args, r#"{"n":1,"topic":"ai"}"#);
+    assert_eq!(tools[1].price, None);
+    assert_eq!(tools[0].price.as_deref(), Some("100 sats · testnet3"));
 
     let call = Call::new("tip", r#"{"amount_sats": 100}"#).unwrap();
     let reply = client.call(&call, None, Network::Testnet3).await.unwrap();
@@ -126,7 +126,7 @@ async fn test_pays_and_repeats_the_same_call() {
 #[tokio::test]
 async fn test_a_wallet_without_a_preimage_is_not_a_payment() {
     let (url, _) = site().await;
-    let (client, _) = Client::connect(&url).await.unwrap();
+    let (client, _) = Client::connect(&url, None).await.unwrap();
     let call = Call::new("tip", "").unwrap();
     let Some(Ask::X402(order)) = client.call(&call, None, Network::Testnet3).await.unwrap().ask else { panic!() };
     let wrong = format!("echo {}", "08".repeat(32));

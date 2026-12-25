@@ -174,7 +174,7 @@ fn render_bottom_bar(f: &mut Frame, area: Rect, app: &App) {
             Tab::AnalyzeOcr => "a:analyze o:ocr j/k:field Enter/i:edit Space:cycle m:model R:run Esc:cancel ?:help q:quit",
             Tab::BenchEval => "b:bench e:eval m:model r:run s:suite J:judge f:fast N:no-run S:step Esc:stop ?:help q:quit",
             Tab::Settings => "v:reveal o:on f:off n:new r:regen-config ?:help q:quit",
-            Tab::Agent => "r:load j/k:tool e:args Enter:call p:pay Q:QR i:preimage n:network u:site ?:help q:quit",
+            Tab::Agent => "r:load e:args Enter:call p:pay Q:QR i:preimage n:net s:sign ?:help q:quit",
         },
     };
 
@@ -206,7 +206,7 @@ fn centered_rect(area: Rect, pct_x: u16, pct_y: u16) -> Rect {
 fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
     match modal {
         Modal::Help => {
-            let rect = centered_rect(area, 76, 80);
+            let rect = centered_rect(area, 94, 98);
             f.render_widget(Clear, rect);
             let lines = vec![
                 Line::from(Span::styled("Global Navigation", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))),
@@ -225,6 +225,7 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
                 Line::from("  6 Bench/Eval b bench, e eval, s suite, J judge, f fast, N no-run, S step, v section, r run"),
                 Line::from("  7 Settings   v reveal key, o key on, f key off, n rotate key, r regen config"),
                 Line::from("  8 Agent      r load tools, u site, e arguments, Enter call, p pay, Q QR, i preimage, n network, J/K scroll"),
+                Line::from("               s sign (off / on / wrong on purpose), g make a key, a its address"),
             ];
             f.render_widget(
                 Paragraph::new(lines)

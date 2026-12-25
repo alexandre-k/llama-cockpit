@@ -27,6 +27,7 @@ libc = "0.2"
 lightning-invoice = "0.34"
 # x402 over Lightning, the paying side (src/agent.rs): a commit until 0.4.0 is on crates.io.
 mcp-open-access = { git = "https://github.com/alexandre-k/mcp-open-access", rev = "b4151a545f4e383e58c3498e5f3288478001a0ca", default-features = false, features = ["x402-lightning"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["zeroize"] }
 qrcode = { version = "0.15", default-features = false }
 rand = "0.8"
 ratatui = "0.30.2"
@@ -41,6 +42,8 @@ tokio = { version = "1.40", features = ["macros", "rt-multi-thread", "process", 
 [dev-dependencies]
 # Make and sign test invoices as a Lightning node does.
 bitcoin = { version = "0.32", default-features = false, features = ["secp-recovery"] }
+# Agent News' own check of signatures.
+mcp-open-access = { git = "https://github.com/alexandre-k/mcp-open-access", rev = "b4151a545f4e383e58c3498e5f3288478001a0ca", default-features = false, features = ["identity"] }
 
 [profile.release]
 strip = true

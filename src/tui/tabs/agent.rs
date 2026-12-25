@@ -1,4 +1,5 @@
 use crate::agent::{self, Ask, Client, Order, Proof, Reply, Settings, Tool};
+use crate::identity::Signing;
 use crate::tui::text::{truncate_display, wrap_text, TextInput};
 use crate::tui::ui::{ACCENT, ERR, FG, MUTED, OK, WARN};
 use mcp_open_access::x402_lightning::Network;
@@ -14,12 +15,16 @@ pub enum AgentField {
     Site,
     Args,
     Preimage,
+    Address,
 }
 
 pub struct AgentState {
     pub site: TextInput,
     pub args: TextInput,
     pub preimage: TextInput,
+    /// Where the agent's public key is published, while it is edited.
+    pub address: TextInput,
+    pub signing: Signing,
     pub field: AgentField,
     pub network: Network,
     /// The command that pays, from the environment.
@@ -50,6 +55,8 @@ impl Default for AgentState {
             site: TextInput::new(set.site),
             args: TextInput::new("{}"),
             preimage: TextInput::default(),
+            address: TextInput::default(),
+            signing: Signing::Off,
             field: AgentField::Args,
             network: set.network,
             wallet: set.wallet,
@@ -85,6 +92,7 @@ impl AgentState {
             AgentField::Site => &mut self.site,
             AgentField::Args => &mut self.args,
             AgentField::Preimage => &mut self.preimage,
+            AgentField::Address => &mut self.address,
         }
     }
 
@@ -160,8 +168,15 @@ fn render_header(f: &mut Frame, area: Rect, state: &AgentState, editing: bool, s
     if state.running {
         spans.push(Span::styled(format!("{spinner} {}", state.status), Style::default().fg(WARN)));
     } else {
-        let wallet = state.wallet.as_ref().map_or("wallet: by hand (LLM_PAY_COMMAND is not set)".into(), |w| {
-            format!("wallet: {}", w.split_whitespace().next().unwrap_or(""))
+        let col = match state.signing {
+            Signing::Off => MUTED,
+            Signing::On => OK,
+            Signing::Bad => WARN,
+        };
+        spans.push(Span::styled(format!("calls: {}", state.signing.words()), Style::default().fg(col)));
+        spans.push(Span::styled("  ·  ", Style::default().fg(MUTED)));
+        let wallet = state.wallet.as_ref().map_or("wallet: by hand".into(), |w| {
+            format!("wallet: {}", w.split_whitespace().next().and_then(|p| p.rsplit('/').next()).unwrap_or(""))
         });
         spans.push(Span::styled(wallet, Style::default().fg(MUTED)));
     }
@@ -229,8 +244,13 @@ fn answer_lines(state: &AgentState, width: usize) -> Vec<Line<'static>> {
         put(&format!("Paid {}, and the site has not taken the proof yet. Press p to send it again.", agent::sats(o.quote.msat)), WARN);
         put("", FG);
     }
-    let Some(r) = &state.reply else { return lines };
-    if let Some((ok, words)) = &r.payment {
+    let Some(r) = &state.reply else {
+        if let Some((ok, words)) = state.client.as_ref().and_then(|c| c.identity.as_ref()) {
+            put(words, if *ok { OK } else { ERR });
+        }
+        return lines;
+    };
+    for (ok, words) in [&r.identity, &r.payment].into_iter().flatten() {
         put(words, if *ok { OK } else { ERR });
         put("", FG);
     }
@@ -269,8 +289,13 @@ fn render_answer(f: &mut Frame, area: Rect, state: &AgentState, editing: bool) {
     let block = panel(" Answer (J/K: scroll) ");
     let mut inner = block.inner(area);
     f.render_widget(block, area);
-    if editing && state.field == AgentField::Preimage && inner.height > 1 {
-        render_input(f, Rect { height: 1, ..inner }, "Preimage: ", &state.preimage, true);
+    let asked = match state.field {
+        AgentField::Preimage => Some(("Preimage: ", &state.preimage)),
+        AgentField::Address => Some(("Public key published at: ", &state.address)),
+        AgentField::Site | AgentField::Args => None,
+    };
+    if let Some((label, input)) = asked.filter(|_| editing && inner.height > 1) {
+        render_input(f, Rect { height: 1, ..inner }, label, input, true);
         inner = Rect { y: inner.y + 1, height: inner.height - 1, ..inner };
     }
     let lines = answer_lines(state, inner.width.max(10) as usize);
@@ -286,11 +311,8 @@ pub fn render_qr(f: &mut Frame, area: Rect, state: &AgentState) {
     let code = agent::qr(invoice).unwrap_or_default();
     let (w, h) = (code.first().map_or(0, |l| l.chars().count()) as u16, code.len() as u16);
     if w == 0 || w > area.width || h + 1 > area.height {
-        let mut lines = vec![
-            Line::from(format!("The window is too small for the QR code: it takes {w} columns and {} rows. Any key: back", h + 1)),
-            Line::from(""),
-        ];
-        lines.extend(wrap_text(invoice, area.width.max(1) as usize).into_iter().map(Line::from));
+        let words = format!("The window is too small for the QR code: it takes {w} columns and {} rows. Any key: back\n\n{invoice}", h + 1);
+        let lines: Vec<Line> = wrap_text(&words, area.width.max(1) as usize).into_iter().map(Line::from).collect();
         f.render_widget(Paragraph::new(lines), area);
         return;
     }
