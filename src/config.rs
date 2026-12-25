@@ -471,7 +471,12 @@ models:
         server = server.display(),
         body = body,
     );
-    fs::write(cfg.llm_home.join("config.yaml"), yaml)?;
+    let custom_cfg = cfg.llm_home.join("config.custom.yaml");
+    if custom_cfg.exists() {
+        fs::copy(&custom_cfg, cfg.llm_home.join("config.yaml"))?;
+    } else {
+        fs::write(cfg.llm_home.join("config.yaml"), yaml)?;
+    }
 
     let mut mtxt = String::new();
     for (mid, f, vis, _) in &entries {

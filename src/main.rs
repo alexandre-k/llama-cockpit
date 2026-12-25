@@ -11,6 +11,7 @@ mod install;
 mod monitor;
 mod ocr;
 mod orphans;
+mod pay402;
 mod show;
 mod tui;
 mod watch;
@@ -182,6 +183,9 @@ enum Commands {
         #[arg(long)]
         tab: Option<String>,
     },
+    /// Interactive multi-protocol HTTP 402 ("Payment Required") TUI client
+    #[command(visible_aliases = ["402", "pay"])]
+    Pay402(pay402::Pay402Args),
 }
 
 #[derive(Subcommand)]
@@ -301,5 +305,6 @@ async fn run() -> anyhow::Result<()> {
             }
         }
         Commands::Tui { tab } => tui::run_tui(cfg, api, tab.as_deref()).await,
+        Commands::Pay402(args) => pay402::run_tui(args).await,
     }
 }

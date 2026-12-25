@@ -1432,6 +1432,7 @@ dependencies = [
  "ed25519-dalek",
  "flate2",
  "futures-util",
+ "hex",
  "image",
  "libc",
  "lightning-invoice",
@@ -1446,6 +1447,7 @@ dependencies = [
  "sha2 0.10.9",
  "tar",
  "tokio",
+ "url",
 ]
 
 [[package]]
@@ -1490,18 +1492,24 @@ dependencies = [
 
 [[package]]
 name = "mcp-open-access"
-version = "0.4.0"
-source = "git+https://github.com/alexandre-k/mcp-open-access?rev=b4151a545f4e383e58c3498e5f3288478001a0ca#b4151a545f4e383e58c3498e5f3288478001a0ca"
+version = "0.5.0"
+source = "git+https://github.com/alexandre-k/mcp-open-access?rev=6af1bb774d3f44c88930f5373da67f1466d712f0#6af1bb774d3f44c88930f5373da67f1466d712f0"
 dependencies = [
  "base64 0.22.1",
+ "bech32",
  "hex",
  "http",
  "lightning-invoice",
+ "reqwest",
  "ring",
+ "serde",
  "serde_json",
  "serde_json_canonicalizer",
  "sfv",
  "sha2 0.10.9",
+ "subtle",
+ "thiserror 2.0.21",
+ "tokio",
  "tracing",
  "url",
 ]
