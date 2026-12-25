@@ -65,6 +65,8 @@ src/
 │                      projector ownership matcher & Ollama store inspector
 ├── agent.rs           MCP client, x402 (Bitcoin Lightning) terms and proofs, wallet command,
 │                      plain Lightning invoices, QR codes (tests in agent/tests.rs)
+├── github.rs          Publishing the public key to a gist: OAuth device flow or `gh`
+│                      (tests in github/tests.rs)
 ├── identity.rs        The agent's signing key, public key file and HTTP Message Signatures
 │                      (tests in identity/tests.rs)
 └── tui/
@@ -111,6 +113,8 @@ $LLM_HOME/ (default: ~/llm)
 ├── agent-key.json              the agent's private signing key (chmod 0600)
 ├── agent-keys-public.json      its public key (JWK Set), ready to publish
 ├── agent-address               https address where that file is published
+├── agent-gist.json             the gist that holds it, updated when the key changes
+├── github-token.json           GitHub sign-in for gists (chmod 0600), until sign-out
 ├── no-key                      presence disables API key auth
 ├── analyses/
 │   └── analysis_YYYYMMDD_HHMMSS.md
@@ -165,6 +169,8 @@ While the TUI is running in alternate-screen/raw mode, any direct write to `stdo
 - **Signature:** Ed25519 HTTP Message Signatures (RFC 9421) with the tag `web-bot-auth`, over the site's address, the agent's address and the body's digest, good for five minutes and with a new nonce each time. So a signature can't be moved to another site, agent or call.
 - **Every request is signed** when signing is on, payment proofs included. `Signing::Bad` flips one bit, to see a site refuse it.
 - **Check:** the site's answer is read from `_meta["<site>/identity"]`. The tests hold the signature against `mcp-open-access`' own check, which Agent News runs.
+
+- **Publishing (`src/github.rs`):** GitHub's OAuth device flow with the `gist` scope and no client secret, or `gh auth token` when no client ID is set. What goes up is rebuilt from the four public fields of a key, so nothing else in the file on disk can be published. The address is the gist's raw address without its revision, so it always gives the newest file. Release builds talk to `github.com` and `api.github.com` only; debug builds take a stand-in from `LLM_TEST_GITHUB`.
 
 ## Config Generation (`src/config.rs::write_config`)
 

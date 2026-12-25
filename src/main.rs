@@ -5,6 +5,7 @@ mod chat;
 mod config;
 mod eval;
 mod explain;
+mod github;
 mod identity;
 mod install;
 mod monitor;
@@ -208,11 +209,15 @@ enum AgentCommands {
 
 #[derive(Subcommand)]
 enum IdentityCommands {
-    /// Make a key pair, and the public file to publish
+    /// Make a key pair, and publish the public key if you say yes
     New,
     /// Show the public key and the address (never the private key)
     Show,
-    /// Say where you published the public file
+    /// Publish the public key to a GitHub gist, and use that as this agent's address
+    Publish,
+    /// Forget the GitHub sign-in used to publish
+    SignOut,
+    /// Say where you published the public file yourself
     Address { url: String },
     /// Sign a harmless call and show who the site says is calling (with --bad-signature: a wrong one)
     Check,
@@ -280,7 +285,9 @@ async fn run() -> anyhow::Result<()> {
             };
             match what {
                 AgentCommands::Identity { what } => match what {
-                    IdentityCommands::New => identity::cmd_new(&cfg),
+                    IdentityCommands::New => identity::cmd_new(&cfg).await,
+                    IdentityCommands::Publish => github::cmd_publish(&cfg).await,
+                    IdentityCommands::SignOut => github::cmd_sign_out(&cfg),
                     IdentityCommands::Show => identity::cmd_show(&cfg),
                     IdentityCommands::Address { url } => identity::cmd_address(&cfg, &url),
                     IdentityCommands::Check => identity::cmd_check(&cfg, &set.site, bad_signature).await,

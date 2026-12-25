@@ -38,14 +38,15 @@ All **23 CLI subcommands** and all **8 TUI tabs** are implemented and share back
 | `eval [suite] [--models] [--judge] [--pairs] [--fast] [--step] [--no-run]` | `6 Bench/Eval -> Eval` | Complete |
 | `key [show\|on\|off\|new]` | `7 Settings` (`v`, `o`, `f`, `n` with confirms) | Complete |
 | `agent tools\|call\|tip` | `8 Agent` (`r`, `Enter`, `p` with confirm, `Q`, `i`) | Complete |
-| `agent identity new\|show\|address\|check` | `8 Agent` (`g`, `a`, `s`) | Complete |
+| `agent identity new\|publish\|sign-out\|show\|address\|check` | `8 Agent` (`g`, `P` with confirm, `a`, `s`; sign-out in the CLI only) | Complete |
 | `tui [--tab TAB]` | Entry point for all 8 tabs | Complete |
 
 ## Verification Summary
 
 | Check | Result | Notes |
 | --- | --- | --- |
-| `cargo test` | **24 passed, 0 failed, 0 warnings** | Covers `config`, `eval`, `tui::text`, `tui::app`, `agent` (paying a stand-in site) and `identity` (against Agent News' own signature check). |
+| `cargo test` | **31 passed, 0 failed, 0 warnings** | Covers `config`, `eval`, `tui::text`, `tui::app`, `agent` (paying a stand-in site) `identity` (against Agent News' own signature check) and `github` (against a stand-in GitHub). |
+| Publishing the key, end to end | **Passed with a stand-in GitHub** | Device flow, first upload, a new key to the same gist, sign-out, from the CLI and the Agent tab. **Not run:** the real GitHub, its OAuth app, and a gist's real address. |
 | Agent payments, end to end | **Passed with stand-ins** | `llm agent` and the Agent tab (`80x24`, `120x50`) against a local Agent News, with stand-ins for its Lightning node, BTCPay and the wallet: x402 tip, declined tip, wrong network, donation invoice, past-limit invoice paid and repeated, signed tip. **Not run:** a real Lightning payment on testnet3 or mainnet, and a signature recognised by a live site. |
 | `cargo build --release` | **Succeeded (0 errors, 0 warnings)** | Built `target/release/llm` cleanly after rename with `RUSTC_WRAPPER="" RUSTFLAGS="-C link-arg=-fuse-ld=bfd" CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=cc` (because `~/.cargo/config.toml` references `sccache`/`clang`/`mold` absent from sandbox PATH). |
 | Docs & media assets | **Generated & verified** | Captured 7 TUI screenshots (`docs/assets/*.png`) plus `demo.gif` and `demo.mp4` from the real `llm tui` binary against an isolated mock `llama-swap` server with sample data. |
