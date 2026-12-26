@@ -13,6 +13,7 @@ pub fn char_width(c: char) -> usize {
             | 0x1DC0..=0x1DFF
             | 0x200B..=0x200F
             | 0x20D0..=0x20FF
+            | 0x3099..=0x309A
             | 0xFE00..=0xFE0F
             | 0xFE20..=0xFE2F
     ) {
@@ -83,6 +84,7 @@ pub fn wrap_text(text: &str, max_width: usize) -> Vec<String> {
     let width = max_width.max(1);
     let mut result = Vec::new();
     for raw_line in text.split('\n') {
+        let raw_line = raw_line.trim_end_matches('\r');
         if raw_line.is_empty() {
             result.push(String::new());
             continue;
@@ -194,6 +196,11 @@ impl TextInput {
 
     pub fn value(&self) -> &str {
         &self.buf
+    }
+
+    pub fn split_at_cursor(&self) -> (&str, &str) {
+        let idx = self.byte_idx(self.cursor);
+        (&self.buf[..idx], &self.buf[idx..])
     }
 
     pub fn is_empty(&self) -> bool {
@@ -357,6 +364,8 @@ mod tests {
     fn test_wrap_text_ascii_and_cjk() {
         assert_eq!(wrap_text("one two three", 7), vec!["one two", "three"]);
         assert_eq!(wrap_text("日本語テスト", 6), vec!["日本語", "テスト"]);
+        assert_eq!(wrap_text("「日本語」、テスト。", 8), vec!["「日本語", "」、テス", "ト。"]);
+        assert_eq!(wrap_text("a\r\nb", 10), vec!["a", "b"]);
         assert_eq!(wrap_text("a\nb", 10), vec!["a", "b"]);
         assert_eq!(wrap_text("abcdefghij", 4), vec!["abcd", "efgh", "ij"]);
     }

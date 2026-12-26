@@ -12,7 +12,9 @@ use crate::tui::app::{App, Tab};
 use crate::tui::event::AppEvent;
 use crate::watch;
 use anyhow::Result;
-use crossterm::event::{self as ct_event, Event as CtEvent};
+use crossterm::event::{
+    self as ct_event, DisableMouseCapture, EnableMouseCapture, Event as CtEvent,
+};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
@@ -28,7 +30,12 @@ use tokio::sync::{mpsc, oneshot};
 
 fn restore_terminal_best_effort() {
     let _ = disable_raw_mode();
-    let _ = execute!(io::stdout(), LeaveAlternateScreen, crossterm::cursor::Show);
+    let _ = execute!(
+        io::stdout(),
+        LeaveAlternateScreen,
+        DisableMouseCapture,
+        crossterm::cursor::Show
+    );
 }
 
 struct TerminalGuard {
@@ -40,7 +47,7 @@ impl TerminalGuard {
     fn enter() -> Result<Self> {
         enable_raw_mode()?;
         let mut stdout = io::stdout();
-        if let Err(e) = execute!(stdout, EnterAlternateScreen) {
+        if let Err(e) = execute!(stdout, EnterAlternateScreen, EnableMouseCapture) {
             let _ = disable_raw_mode();
             return Err(e.into());
         }
@@ -66,6 +73,7 @@ impl TerminalGuard {
         execute!(
             self.terminal.backend_mut(),
             LeaveAlternateScreen,
+            DisableMouseCapture,
             crossterm::cursor::Show
         )?;
         self.active = false;
@@ -77,7 +85,11 @@ impl TerminalGuard {
             return Ok(());
         }
         enable_raw_mode()?;
-        execute!(self.terminal.backend_mut(), EnterAlternateScreen)?;
+        execute!(
+            self.terminal.backend_mut(),
+            EnterAlternateScreen,
+            EnableMouseCapture
+        )?;
         self.terminal.clear()?;
         self.active = true;
         Ok(())
@@ -125,6 +137,9 @@ impl InputReader {
                         match ev {
                             CtEvent::Key(k) => {
                                 let _ = tx.send(AppEvent::Key(k));
+                            }
+                            CtEvent::Mouse(m) => {
+                                let _ = tx.send(AppEvent::Mouse(m));
                             }
                             CtEvent::Resize(_, _) => {
                                 let _ = tx.send(AppEvent::Resize);

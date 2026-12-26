@@ -39,6 +39,15 @@ impl HardwareContext {
     }
 }
 
+/// Result of an AI-assisted Hugging Face GGUF search.
+#[derive(Debug, Clone)]
+pub struct HfAiSearchResult {
+    pub repos: Vec<HfRepo>,
+    pub used_ai: bool,
+    pub queries: Vec<String>,
+    pub note: Option<String>,
+}
+
 /// Events emitted by the HF AI advisor tasks.
 #[derive(Debug)]
 pub enum HfAdvisorEvent {
@@ -122,29 +131,56 @@ pub fn clean_recommendation_text(text: &str) -> String {
     lines.join("\n")
 }
 
+/// Interleave per-query Hugging Face results (preserving each query's top download matches)
+/// so high-download generic queries never drown out the user's exact keyword results.
+pub fn merge_hf_search_results(per_query: Vec<Vec<HfRepo>>, limit: usize) -> Vec<HfRepo> {
+    let mut seen = HashSet::new();
+    let mut merged = Vec::new();
+    let max_len = per_query.iter().map(|v| v.len()).max().unwrap_or(0);
+    for idx in 0..max_len {
+        for list in &per_query {
+            if let Some(r) = list.get(idx) {
+                if seen.insert(r.id.clone()) {
+                    merged.push(r.clone());
+                    if merged.len() >= limit {
+                        return merged;
+                    }
+                }
+            }
+        }
+    }
+    merged
+}
+
 /// Ask the local LLM on llama-swap to turn a user query into 1-3 Hugging Face GGUF search terms,
-/// then search Hugging Face and merge/deduplicate results sorted by downloads.
+/// then search Hugging Face and merge/deduplicate results while preserving keyword matches.
 ///
-/// If llama-swap is unreachable or errors, falls back to a direct HF search with `user_query`
-/// and returns `(repos, used_ai, note)`.
+/// If llama-swap is unreachable or errors, falls back to a direct HF search with `user_query`.
 pub async fn ai_search_hf_gguf(
     api: &ApiClient,
     model: &str,
     user_query: &str,
     hw: &HardwareContext,
-) -> anyhow::Result<(Vec<HfRepo>, bool, Option<String>)> {
+) -> anyhow::Result<HfAiSearchResult> {
     let q_trimmed = user_query.trim();
     if q_trimmed.is_empty() {
-        return Ok((Vec::new(), false, None));
+        return Ok(HfAiSearchResult {
+            repos: Vec::new(),
+            used_ai: false,
+            queries: Vec::new(),
+            note: None,
+        });
     }
 
     let prompt = format!(
         "You help a user search Hugging Face for GGUF models.\n\
          User request: \"{q_trimmed}\"\n\
          User hardware: {}\n\n\
-         Return ONLY a JSON array of 1 to 3 concise Hugging Face model search strings \
-         (e.g. [\"Qwen2.5-Coder-7B\", \"Qwen3-8B\"]). \
-         Do NOT include \"GGUF\" or quantization suffixes like Q4_K_M. No prose.",
+         Return ONLY a JSON array of 1 to 3 concise Hugging Face search strings.\n\
+         Rules:\n\
+         - Keep the user's domain/topic keywords (e.g. \"chinese medicine\", \"TCM\", \"medical\") and add relevant domain model names or synonyms.\n\
+         - Do NOT include \"GGUF\" or quantization suffixes like Q4_K_M.\n\
+         - No prose, only the JSON array.",
         hw.format_for_prompt()
     );
 
@@ -170,30 +206,20 @@ pub async fn ai_search_hf_gguf(
         }
     };
 
-    // If the user typed a short model-like query (e.g. "qwen3.5"), ensure it's also included
-    // so exact matches aren't lost.
-    if used_ai
-        && !q_trimmed.contains(' ')
-        && !queries.iter().any(|x| x.eq_ignore_ascii_case(q_trimmed))
-    {
+    // Always include the user's exact keywords first so domain/topic searches (e.g. "chinese medicine")
+    // are never dropped by the LLM's query rewrite.
+    if used_ai && !queries.iter().any(|x| x.eq_ignore_ascii_case(q_trimmed)) {
         queries.insert(0, q_trimmed.to_string());
         queries.truncate(3);
     }
 
-    let mut seen = HashSet::new();
-    let mut merged = Vec::new();
     let futs = queries.iter().map(|q| install::search_hf_gguf(q));
     let results = futures_util::future::join_all(futs).await;
     let mut first_err = None;
+    let mut per_query = Vec::with_capacity(results.len());
     for res in results {
         match res {
-            Ok(repos) => {
-                for r in repos {
-                    if seen.insert(r.id.clone()) {
-                        merged.push(r);
-                    }
-                }
-            }
+            Ok(repos) => per_query.push(repos),
             Err(e) => {
                 if first_err.is_none() {
                     first_err = Some(e);
@@ -202,15 +228,19 @@ pub async fn ai_search_hf_gguf(
         }
     }
 
+    let merged = merge_hf_search_results(per_query, 25);
     if merged.is_empty() {
         if let Some(err) = first_err {
             return Err(err);
         }
     }
 
-    merged.sort_by(|a, b| b.downloads.cmp(&a.downloads).then(a.id.cmp(&b.id)));
-    merged.truncate(25);
-    Ok((merged, used_ai, note))
+    Ok(HfAiSearchResult {
+        repos: merged,
+        used_ai,
+        queries,
+        note,
+    })
 }
 
 /// Stream a recommendation from the local LLM for which Hugging Face repository to pick.
@@ -218,6 +248,7 @@ pub async fn stream_recommend_repos<F>(
     api: &ApiClient,
     model: &str,
     user_query: &str,
+    searched_queries: &[String],
     repos: &[HfRepo],
     hw: &HardwareContext,
     mut on_event: F,
@@ -249,23 +280,32 @@ pub async fn stream_recommend_repos<F>(
     } else {
         user_query.trim().to_string()
     };
+    let searched_disp = if searched_queries.is_empty() {
+        query_disp.clone()
+    } else {
+        searched_queries.join(", ")
+    };
 
     let prompt = format!(
         "You are a local LLM advisor helping the user choose the best Hugging Face GGUF repository.\n\
-         User goal: \"{query_disp}\"\n\
+         User goal / keywords: \"{query_disp}\"\n\
+         Hugging Face search terms used: {searched_disp}\n\
          Hardware: {}\n\n\
          Candidate repositories:\n{list_lines}\n\
          Instructions:\n\
          - Line 1 MUST be exactly: PICK: <exact_repo_id_from_list>\n\
-         - Then give a concise 3-5 bullet recommendation: why the top pick is best (quantizer reputation like unsloth/bartowski/Qwen/ggml-org, quality, vision if needed, fit for RAM/VRAM), plus 1-2 runner-ups.\n\
-         - Keep it brief and practical.",
+         - ONLY cite repository IDs and download counts from the candidate list above; never invent models or numbers.\n\
+         - Then give a concise 3-5 bullet explanation:\n\
+           1. Why the top pick was chosen for \"{query_disp}\" (domain/topic relevance, quantizer reputation like unsloth/bartowski/Qwen/ggml-org, and fit for RAM/VRAM).\n\
+           2. 1-2 runner-ups from the list and why they are relevant.\n\
+           3. If none of the candidates are specialized for \"{query_disp}\", state that clearly and explain why the top pick is the best fallback.",
         hw.format_for_prompt()
     );
 
     let body = json!({
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.3,
+        "temperature": 0.1,
         "max_tokens": 350,
     });
 
@@ -321,14 +361,14 @@ pub async fn stream_recommend_file<F>(
     let mut file_lines = String::new();
     for (i, f) in files.ggufs.iter().take(25).enumerate() {
         let base = f.path.rsplit('/').next().unwrap_or(&f.path);
-        let gb = f.size_bytes as f64 / 1e9;
-        file_lines.push_str(&format!("{}. {} ({:.2} GB)\n", i + 1, base, gb));
+        let gib = f.size_bytes as f64 / 1_073_741_824.0;
+        file_lines.push_str(&format!("{}. {} ({:.2} GiB)\n", i + 1, base, gib));
     }
     let mmproj_note = match &files.best_mmproj {
         Some(m) => {
             let base = m.path.rsplit('/').next().unwrap_or(&m.path);
-            let gb = m.size_bytes as f64 / 1e9;
-            format!("Auto-vision projector available: {base} ({gb:.2} GB)")
+            let gib = m.size_bytes as f64 / 1_073_741_824.0;
+            format!("Auto-vision projector available: {base} ({gib:.2} GiB)")
         }
         None => "No vision projector (text-only)".to_string(),
     };
@@ -347,6 +387,7 @@ pub async fn stream_recommend_file<F>(
          GGUF files:\n{file_lines}\n\
          Instructions:\n\
          - Line 1 MUST be exactly: PICK_FILE: <exact_filename_from_list>\n\
+         - ONLY cite filenames and sizes from the GGUF files list above; never invent filenames or numbers.\n\
          - Then explain briefly (3-4 short bullets) why this quantization is the best balance of quality, speed, and RAM/VRAM fit, and mention one smaller or larger alternative if relevant.",
         files.repo_id,
         hw.format_for_prompt()
@@ -355,7 +396,7 @@ pub async fn stream_recommend_file<F>(
     let body = json!({
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
-        "temperature": 0.3,
+        "temperature": 0.1,
         "max_tokens": 320,
     });
 
@@ -393,6 +434,77 @@ pub async fn stream_recommend_file<F>(
     }
 }
 
+/// Stream a comparison of selected models/files from the user's default LLM on `llama-swap`.
+pub async fn stream_compare_models<F>(
+    api: &ApiClient,
+    model: &str,
+    user_query: &str,
+    candidates: &[String],
+    hw: &HardwareContext,
+    mut on_event: F,
+) where
+    F: FnMut(HfAdvisorEvent) + Send,
+{
+    if candidates.is_empty() {
+        on_event(HfAdvisorEvent::Done {
+            picked_repo: None,
+            picked_file: None,
+        });
+        return;
+    }
+
+    let mut list = String::new();
+    for (i, c) in candidates.iter().enumerate() {
+        list.push_str(&format!("{}. {}\n", i + 1, c));
+    }
+
+    let goal = if user_query.trim().is_empty() {
+        "(general local use)".to_string()
+    } else {
+        user_query.trim().to_string()
+    };
+
+    let prompt = format!(
+        "You are a local LLM advisor comparing candidate models for the user.\n\
+         User goal: \"{goal}\"\n\
+         Hardware: {}\n\n\
+         Models to compare:\n{list}\n\
+         Instructions:\n\
+         - Compare the candidates concisely on: (1) storage required (GiB) & RAM/VRAM fit, (2) expected quality & speed, (3) strengths/use-cases.\n\
+         - ONLY cite model names and GiB sizes from the list above; never invent numbers.\n\
+         - End with a clear 1-sentence recommendation for which one to pick and why.",
+        hw.format_for_prompt()
+    );
+
+    let body = json!({
+        "model": model,
+        "messages": [{"role": "user", "content": prompt}],
+        "temperature": 0.2,
+        "max_tokens": 450,
+    });
+
+    let res = api
+        .stream_chat_with_events(body, |ev| match ev {
+            StreamEvent::Status(s) => on_event(HfAdvisorEvent::Status(s)),
+            StreamEvent::PromptProgress {
+                processed, total, ..
+            } => on_event(HfAdvisorEvent::Status(format!(
+                "reading prompt {processed}/{total}..."
+            ))),
+            StreamEvent::ContentDelta(d) => on_event(HfAdvisorEvent::Delta(d)),
+            _ => {}
+        })
+        .await;
+
+    match res {
+        Ok(_) => on_event(HfAdvisorEvent::Done {
+            picked_repo: None,
+            picked_file: None,
+        }),
+        Err(e) => on_event(HfAdvisorEvent::Error(e.to_string())),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -422,5 +534,26 @@ mod tests {
         );
         let cleaned = clean_recommendation_text(raw);
         assert_eq!(cleaned, "- Best overall quantizer\n- Fits in 16 GB RAM");
+    }
+
+    #[test]
+    fn test_merge_hf_search_results_preserves_keyword_matches() {
+        let exact_kw = vec![
+            HfRepo {
+                id: "tcm/chinese-medicine-7b-gguf".into(),
+                downloads: 420,
+                has_vision_tag: false,
+            },
+        ];
+        let generic = (0..25)
+            .map(|i| HfRepo {
+                id: format!("org/Qwen2.5-7B-Instruct-GGUF-{i}"),
+                downloads: 100_000 - i as u64,
+                has_vision_tag: false,
+            })
+            .collect();
+        let merged = merge_hf_search_results(vec![exact_kw, generic], 25);
+        assert_eq!(merged[0].id, "tcm/chinese-medicine-7b-gguf");
+        assert_eq!(merged.len(), 25);
     }
 }

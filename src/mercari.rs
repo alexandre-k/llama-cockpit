@@ -5,7 +5,9 @@
 use crate::api::{ApiClient, ApiError, RunStats, StreamEvent};
 use crate::config::InstalledModelRow;
 use anyhow::{anyhow, Result};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::Stdio;
 use std::time::Duration;
@@ -13,7 +15,7 @@ use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 
 /// A Mercari product card with optional downloaded thumbnail bytes for TUI preview & zoom.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MercariProductCard {
     pub id: String,
     pub name: String,
@@ -22,7 +24,50 @@ pub struct MercariProductCard {
     pub url: String,
     pub photo_url: String,
     pub description: String,
+    #[serde(skip)]
     pub image_bytes: Option<Vec<u8>>,
+}
+
+/// Download Mercari product images in parallel for the given URLs.
+pub async fn fetch_mercari_images_for_urls(urls: &[String]) -> Vec<Option<Vec<u8>>> {
+    let img_client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(5))
+        .user_agent("Mozilla/5.0")
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+    let img_futs = urls.iter().map(|u| {
+        let c = img_client.clone();
+        let u = u.clone();
+        async move {
+            if u.is_empty() {
+                return None;
+            }
+            let resp = c.get(&u).send().await.ok()?;
+            if !resp.status().is_success() {
+                return None;
+            }
+            resp.bytes().await.ok().map(|b| b.to_vec())
+        }
+    });
+    futures_util::future::join_all(img_futs).await
+}
+
+/// Refetch images for any Mercari cards whose `image_bytes` are missing (e.g. after restoring a chat).
+pub async fn refetch_mercari_card_images(cards: &[MercariProductCard]) -> Vec<(String, Vec<u8>)> {
+    let targets: Vec<&MercariProductCard> = cards
+        .iter()
+        .filter(|c| c.image_bytes.is_none() && !c.photo_url.is_empty())
+        .collect();
+    if targets.is_empty() {
+        return Vec::new();
+    }
+    let urls: Vec<String> = targets.iter().map(|c| c.photo_url.clone()).collect();
+    let results = fetch_mercari_images_for_urls(&urls).await;
+    targets
+        .into_iter()
+        .zip(results)
+        .filter_map(|(card, bytes_opt)| bytes_opt.map(|b| (card.id.clone(), b)))
+        .collect()
 }
 
 /// Upgrade Mercari thumbnail URLs (e.g. `w=240`) to 720px (`w=720`) when not already `orig`.
@@ -131,6 +176,177 @@ pub fn parse_mercari_search_params(raw: &str, fallback_query: &str) -> Value {
         "status": ["on_sale"],
         "limit": 12
     })
+}
+
+fn strip_html_tags(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_tag = false;
+    for c in s.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            _ if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out.replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&nbsp;", " ")
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// Extract `(title, snippet)` pairs from DuckDuckGo HTML search results.
+pub fn parse_duckduckgo_html(html: &str, max_results: usize) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut rest = html;
+    while out.len() < max_results {
+        let Some(title_pos) = rest.find("class=\"result__a\"") else {
+            break;
+        };
+        let after_a = &rest[title_pos..];
+        let Some(gt) = after_a.find('>') else {
+            break;
+        };
+        let Some(end_a) = after_a[gt + 1..].find("</a>") else {
+            break;
+        };
+        let title = strip_html_tags(&after_a[gt + 1..gt + 1 + end_a]);
+        let after_title = &after_a[gt + 1 + end_a + 4..];
+
+        let snippet = if let Some(snip_pos) = after_title.find("class=\"result__snippet\"") {
+            let s_part = &after_title[snip_pos..];
+            if let Some(s_gt) = s_part.find('>') {
+                if let Some(s_end) = s_part[s_gt + 1..]
+                    .find("</a>")
+                    .or_else(|| s_part[s_gt + 1..].find("</div>"))
+                {
+                    strip_html_tags(&s_part[s_gt + 1..s_gt + 1 + s_end])
+                } else {
+                    String::new()
+                }
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+
+        if !title.is_empty() {
+            out.push((title, snippet));
+        }
+        rest = after_title;
+    }
+    out
+}
+
+/// Perform a lightweight web search via DuckDuckGo HTML to discover product/phone model names.
+pub async fn web_search_snippets(query: &str, max_results: usize) -> Vec<(String, String)> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(8))
+        .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36")
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+    let encoded: String = query
+        .trim()
+        .bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                (b as char).to_string()
+            }
+            b' ' => "+".to_string(),
+            _ => format!("%{b:02X}"),
+        })
+        .collect();
+    let url = format!("https://html.duckduckgo.com/html/?q={encoded}");
+    let Ok(resp) = client.get(&url).send().await else {
+        return Vec::new();
+    };
+    if !resp.status().is_success() {
+        return Vec::new();
+    }
+    let Ok(body) = resp.text().await else {
+        return Vec::new();
+    };
+    parse_duckduckgo_html(&body, max_results)
+}
+
+/// Strip any URLs or Mercari item IDs (`m12345678+`) from LLM prose that are NOT in `allowed_urls`/`allowed_ids`
+/// so a small local model can never present hallucinated Mercari links to the user.
+pub fn sanitize_mercari_answer(
+    answer: &str,
+    allowed_urls: &[&str],
+    allowed_ids: &[&str],
+) -> String {
+    let mut out = String::with_capacity(answer.len());
+    for line in answer.lines() {
+        let mut line_out = String::with_capacity(line.len());
+        for tok in line.split_inclusive(char::is_whitespace) {
+            let trimmed = tok.trim_end();
+            let ws = &tok[trimmed.len()..];
+            let clean = trimmed.trim_matches(|c: char| {
+                matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | '.' | ';')
+            });
+            if clean.starts_with("http://") || clean.starts_with("https://") {
+                if allowed_urls.iter().any(|u| *u == clean) {
+                    line_out.push_str(tok);
+                } else {
+                    line_out.push_str("[unverified-link-removed]");
+                    line_out.push_str(ws);
+                }
+            } else if clean.starts_with('m')
+                && clean.len() >= 10
+                && clean[1..].chars().all(|c| c.is_ascii_digit())
+                && !allowed_ids.iter().any(|id| *id == clean)
+            {
+                line_out.push_str("[unverified-id-removed]");
+                line_out.push_str(ws);
+            } else {
+                line_out.push_str(tok);
+            }
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&line_out);
+    }
+    out
+}
+
+/// Parse a JSON array of 1..=5 product/phone model names from an LLM response.
+pub fn parse_model_candidates_json(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    let candidate = if let (Some(start), Some(end)) = (trimmed.find('['), trimmed.rfind(']')) {
+        if end > start {
+            &trimmed[start..=end]
+        } else {
+            trimmed
+        }
+    } else {
+        trimmed
+    };
+    let mut out = Vec::new();
+    if let Ok(Value::Array(arr)) = serde_json::from_str::<Value>(candidate) {
+        for v in arr {
+            if let Some(s) = v.as_str() {
+                let clean = s.trim();
+                if !clean.is_empty()
+                    && clean.len() <= 60
+                    && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(clean))
+                {
+                    out.push(clean.to_string());
+                    if out.len() >= 5 {
+                        break;
+                    }
+                }
+            }
+        }
+    }
+    out
 }
 
 fn find_mercari_mcp_bin() -> PathBuf {
@@ -351,6 +567,16 @@ pub async fn run_mercari_chat_search(
     mut on_event: impl FnMut(StreamEvent) + Send,
     mut on_cards: impl FnMut(Vec<MercariProductCard>) + Send,
 ) -> Result<(String, String, RunStats), ApiError> {
+    let mut trace = String::new();
+    let mut push_trace = |msg: &str, on_ev: &mut dyn FnMut(StreamEvent)| {
+        if !trace.is_empty() {
+            trace.push('\n');
+        }
+        trace.push_str(msg);
+        on_ev(StreamEvent::ReasoningDelta(format!("{msg}\n")));
+    };
+
+    push_trace(&format!("[1] Parsing criteria with {model}..."), &mut on_event);
     on_event(StreamEvent::Status(format!(
         "using {model} to parse Mercari criteria..."
     )));
@@ -382,7 +608,12 @@ pub async fn run_mercari_chat_search(
     let kw = search_args
         .get("keyword")
         .and_then(|v| v.as_str())
-        .unwrap_or(criteria);
+        .unwrap_or(criteria)
+        .to_string();
+    push_trace(
+        &format!("[2] Initial Mercari search: {search_args}"),
+        &mut on_event,
+    );
     on_event(StreamEvent::Status(format!(
         "searching jp.mercari.com via mercari-mcp for \"{kw}\"..."
     )));
@@ -396,21 +627,133 @@ pub async fn run_mercari_chat_search(
         .await
         .map_err(|e| ApiError::Server(e.to_string()))?;
 
-    let items: Vec<Value> = search_res
+    let mut items: Vec<Value> = search_res
         .get("structuredContent")
         .and_then(|s| s.get("items"))
         .and_then(|a| a.as_array())
         .cloned()
         .unwrap_or_default();
 
+    let mut discovered_models: Vec<String> = Vec::new();
     if items.is_empty() {
+        push_trace(
+            &format!("[3] 0 listings for \"{kw}\" — falling back to web search for the full request..."),
+            &mut on_event,
+        );
+        on_event(StreamEvent::Status(
+            "0 Mercari results; searching web for matching product models...".into(),
+        ));
+
+        let web_q_prompt = format!(
+            "Turn this shopping requirement into a concise web search query (5-10 words) to find specific product or smartphone model names.\n\
+             Requirement: \"{criteria}\"\n\
+             Output ONLY the search query string, no quotes or explanation."
+        );
+        let web_q_body = json!({
+            "model": model,
+            "messages": [{"role": "user", "content": web_q_prompt}],
+            "temperature": 0.1,
+            "max_tokens": 60,
+        });
+        let web_query = match api.stream_chat_with_events(web_q_body, |_| {}).await {
+            Ok((ans, _, _)) => {
+                let q = ans.trim().trim_matches('"').to_string();
+                if q.is_empty() {
+                    criteria.to_string()
+                } else {
+                    q
+                }
+            }
+            Err(_) => criteria.to_string(),
+        };
+        push_trace(&format!("[4] Web search query: \"{web_query}\""), &mut on_event);
+
+        let snippets = web_search_snippets(&web_query, 6).await;
+        let snippet_text = if snippets.is_empty() {
+            push_trace("[5] Web search returned no snippets; asking model for candidate models directly.", &mut on_event);
+            "(no web snippets available)".to_string()
+        } else {
+            push_trace(&format!("[5] Found {} web results:", snippets.len()), &mut on_event);
+            let mut s = String::new();
+            for (i, (t, sn)) in snippets.iter().enumerate() {
+                push_trace(&format!("    {}. {} — {}", i + 1, t, sn), &mut on_event);
+                s.push_str(&format!("{}. {} — {}\n", i + 1, t, sn));
+            }
+            s
+        };
+
+        on_event(StreamEvent::Status(
+            "extracting candidate product models from web results...".into(),
+        ));
+        let extract_prompt = format!(
+            "User requirement: \"{criteria}\"\n\n\
+             Web search results:\n{snippet_text}\n\n\
+             Based on the user requirement and web results, list 3 to 5 specific product/smartphone model names to search on Mercari Japan.\n\
+             Return ONLY a JSON array of short model names (e.g. [\"POCO F6\", \"Nothing Phone 2a\", \"Xiaomi 13T Pro\"]). No prose."
+        );
+        let extract_body = json!({
+            "model": model,
+            "messages": [{"role": "user", "content": extract_prompt}],
+            "temperature": 0.2,
+            "max_tokens": 120,
+        });
+        if let Ok((ans, _, _)) = api.stream_chat_with_events(extract_body, |_| {}).await {
+            discovered_models = parse_model_candidates_json(&ans);
+        }
+
+        if !discovered_models.is_empty() {
+            push_trace(
+                &format!("[6] Candidate models to search on Mercari: {}", discovered_models.join(", ")),
+                &mut on_event,
+            );
+            let mut seen_ids = HashSet::new();
+            for candidate in &discovered_models {
+                on_event(StreamEvent::Status(format!(
+                    "searching Mercari for \"{candidate}\"..."
+                )));
+                let mut per_args = search_args.clone();
+                if let Some(obj) = per_args.as_object_mut() {
+                    obj.insert("keyword".into(), json!(candidate));
+                    obj.insert("limit".into(), json!(5));
+                }
+                if let Ok(res) = mcp.call_tool("mercari_search", per_args).await {
+                    let found = res
+                        .get("structuredContent")
+                        .and_then(|s| s.get("items"))
+                        .and_then(|a| a.as_array())
+                        .cloned()
+                        .unwrap_or_default();
+                    push_trace(
+                        &format!("    -> \"{candidate}\": {} listings", found.len()),
+                        &mut on_event,
+                    );
+                    for it in found {
+                        let id = it.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        if !id.is_empty() && seen_ids.insert(id) {
+                            items.push(it);
+                        }
+                    }
+                }
+                if items.len() >= 12 {
+                    break;
+                }
+            }
+        }
+    }
+
+    if items.is_empty() {
+        let tried = if discovered_models.is_empty() {
+            format!("\"{kw}\"")
+        } else {
+            format!("\"{kw}\" and web-discovered models ({})", discovered_models.join(", "))
+        };
         let msg = format!(
-            "No on-sale listings found on jp.mercari.com for keyword \"{kw}\" (searched via mercari-mcp using {model}). Try broadening your criteria."
+            "No on-sale listings found on jp.mercari.com for {tried} (searched via mercari-mcp using {model}). Try broadening your criteria."
         );
         on_event(StreamEvent::ContentDelta(msg.clone()));
         return Ok((
             msg,
-            String::new(),
+            trace,
             RunStats {
                 model: model.to_string(),
                 t_total: 0.0,
@@ -420,6 +763,40 @@ pub async fn run_mercari_chat_search(
                 think_tokens: 0,
             },
         ));
+    }
+
+    // Guardrail: enforce price_max if specified, and filter out obvious cases/films/junk
+    // unless the user explicitly asked for them.
+    let price_max_cap = search_args.get("price_max").and_then(|v| v.as_u64()).filter(|&p| p > 0);
+    let crit_low = criteria.to_ascii_lowercase();
+    let wants_acc = crit_low.contains("case")
+        || crit_low.contains("junk")
+        || criteria.contains("ケース")
+        || criteria.contains("フィルム")
+        || criteria.contains("ジャンク");
+    if let Some(cap) = price_max_cap {
+        let under: Vec<Value> = items
+            .iter()
+            .filter(|it| it.get("price").and_then(|v| v.as_u64()).unwrap_or(0) <= cap)
+            .cloned()
+            .collect();
+        if !under.is_empty() {
+            items = under;
+        }
+    }
+    if !wants_acc {
+        const ACC_WORDS: &[&str] = &["ケース", "カバー", "フィルム", "保護ガラス", "空箱", "箱のみ", "ジャンク"];
+        let non_acc: Vec<Value> = items
+            .iter()
+            .filter(|it| {
+                let name = it.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                !ACC_WORDS.iter().any(|w| name.contains(w))
+            })
+            .cloned()
+            .collect();
+        if !non_acc.is_empty() {
+            items = non_acc;
+        }
     }
 
     on_event(StreamEvent::Status(format!(
@@ -477,26 +854,8 @@ pub async fn run_mercari_chat_search(
     }
 
     // Download thumbnail images in parallel for the TUI overview & zoom modal
-    let img_client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(5))
-        .user_agent("Mozilla/5.0")
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
-    let img_futs = enriched.iter().map(|(_, _, _, _, _, photo, _)| {
-        let c = img_client.clone();
-        let u = photo.clone();
-        async move {
-            if u.is_empty() {
-                return None;
-            }
-            let resp = c.get(&u).send().await.ok()?;
-            if !resp.status().is_success() {
-                return None;
-            }
-            resp.bytes().await.ok().map(|b| b.to_vec())
-        }
-    });
-    let img_results = futures_util::future::join_all(img_futs).await;
+    let photo_urls: Vec<String> = enriched.iter().map(|(_, _, _, _, _, photo, _)| photo.clone()).collect();
+    let img_results = fetch_mercari_images_for_urls(&photo_urls).await;
 
     let cards: Vec<MercariProductCard> = enriched
         .iter()
@@ -535,21 +894,38 @@ pub async fn run_mercari_chat_search(
     let eval_prompt = format!(
         "You are a helpful Mercari Japan shopping assistant.\n\
          User criteria: \"{criteria}\"\n\n\
-         Listings from jp.mercari.com:\n{catalog_text}\n\
-         Recommend the best matching products for the user's criteria. \
-         For each recommended product, include its title, price in ¥, condition/battery/color notes from the description, its exact Mercari link, and its photo URL."
+         Real listings fetched from jp.mercari.com:\n{catalog_text}\n\
+         Instructions:\n\
+         - ONLY discuss the numbered listings [1]..[{}] above. NEVER invent, modify, or guess any product, price, spec, or URL.\n\
+         - If a spec (RAM, SoC, battery health, SIM-free) is not written in the title or description, say \"not listed in description\"—never guess.\n\
+         - Refer to each item by its number [1], [2], etc. and exact title/price.\n\
+         - Summarize condition/battery/color notes from its description, and honestly say if a listing does not match the user's criteria.\n\
+         - Do NOT write URLs yourself (exact verified links are appended automatically below).",
+        enriched.len()
     );
 
     let eval_body = json!({
         "model": model,
         "messages": [{"role": "user", "content": eval_prompt}],
-        "temperature": 0.3,
+        "temperature": 0.1,
         "max_tokens": 500,
     });
 
-    let (mut answer, reasoning, stats) = api
+    let (raw_answer, eval_reasoning, stats) = api
         .stream_chat_with_events(eval_body, |ev| on_event(ev))
         .await?;
+
+    let allowed_urls: Vec<&str> = enriched.iter().map(|(_, _, _, _, url, _, _)| url.as_str()).collect();
+    let allowed_ids: Vec<&str> = enriched.iter().map(|(id, _, _, _, _, _, _)| id.as_str()).collect();
+    let mut answer = sanitize_mercari_answer(&raw_answer, &allowed_urls, &allowed_ids);
+
+    let full_reasoning = if eval_reasoning.trim().is_empty() {
+        trace
+    } else if trace.trim().is_empty() {
+        eval_reasoning
+    } else {
+        format!("{trace}\n\n{eval_reasoning}")
+    };
 
     // Append a guaranteed verified links & photos block so the user always has exact clickable URLs
     let mut verified_block = format!("\n\nVerified jp.mercari.com listings (model: {model}):");
@@ -567,7 +943,7 @@ pub async fn run_mercari_chat_search(
     on_event(StreamEvent::ContentDelta(verified_block.clone()));
     answer.push_str(&verified_block);
 
-    Ok((answer, reasoning, stats))
+    Ok((answer, full_reasoning, stats))
 }
 
 #[cfg(test)]
@@ -593,6 +969,7 @@ mod tests {
         let mk = |id: &str| InstalledModelRow {
             id: id.to_string(),
             file: format!("{id}.gguf"),
+            size_bytes: 0,
             has_vision: false,
             catalog_mmproj: None,
             ctx_size: 8192,
@@ -624,5 +1001,37 @@ mod tests {
 
         let fb = parse_mercari_search_params("not json", "pixel 10");
         assert_eq!(fb["keyword"], "pixel 10");
+    }
+
+    #[test]
+    fn test_parse_duckduckgo_html_and_model_candidates() {
+        let html = r#"
+            <div class="result">
+                <a class="result__a" href="https://example.com">Best Snapdragon Phones Under 60000 JPY</a>
+                <a class="result__snippet">POCO F6 and Nothing Phone (2a) Plus offer 12GB RAM and Snapdragon NPU.</a>
+            </div>
+        "#;
+        let snippets = parse_duckduckgo_html(html, 5);
+        assert_eq!(snippets.len(), 1);
+        assert_eq!(snippets[0].0, "Best Snapdragon Phones Under 60000 JPY");
+        assert!(snippets[0].1.contains("POCO F6"));
+
+        let models = parse_model_candidates_json("```json\n[\"POCO F6\", \"Nothing Phone (2a) Plus\"]\n```");
+        assert_eq!(models, vec!["POCO F6", "Nothing Phone (2a) Plus"]);
+    }
+
+    #[test]
+    fn test_sanitize_mercari_answer_strips_hallucinated_links_and_ids() {
+        let raw = "Check [1] at https://jp.mercari.com/item/m11111111111 or fake https://jp.mercari.com/item/m99999999999 and id m88888888888.";
+        let clean = sanitize_mercari_answer(
+            raw,
+            &["https://jp.mercari.com/item/m11111111111"],
+            &["m11111111111"],
+        );
+        assert!(clean.contains("https://jp.mercari.com/item/m11111111111"));
+        assert!(!clean.contains("m99999999999"));
+        assert!(!clean.contains("m88888888888"));
+        assert!(clean.contains("[unverified-link-removed]"));
+        assert!(clean.contains("[unverified-id-removed]"));
     }
 }

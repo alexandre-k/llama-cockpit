@@ -28,7 +28,7 @@ All **23 CLI subcommands** and all **8 TUI tabs** are implemented and share back
 | `add [NAME] [--vision]` | `2 Models -> Catalog` (`/` filter, `v`, `Enter`/`a`) | Complete |
 | `add-4b` | `2 Models -> Catalog` (`4` shortcut) | Complete |
 | `cleanup` | `2 Models -> Cleanup` (read-only, `m` `mv` hints) | Complete |
-| `chat [NAME] [--fast]` | `3 Chat` (streaming, `:fast`, reasoning, slash cmds) | Complete |
+| `chat [NAME] [--fast]` | `3 Chat` (streaming, `:fast`, details/reasoning `R`, `@doctor`, `@mercari`, multi-chat `n`/`[`/`]`/`H`, clickable links) | Complete |
 | `watch` | `4 Logs -> Watch` (pause, `#ID` jump) | Complete |
 | `errors [--last N] [--watch]` | `4 Logs -> Errors` (limit, watch toggle) | Complete |
 | `show [ID\|last] [--follow] [--no-history] [--no-reasoning] [--history]` | `4 Logs -> History/Show` split pane | Complete |
@@ -45,7 +45,7 @@ All **23 CLI subcommands** and all **8 TUI tabs** are implemented and share back
 
 | Check | Result | Notes |
 | --- | --- | --- |
-| `cargo test` | **50 passed, 0 failed** | Covers `config`, `eval`, `install` (HF GGUF + auto-`mmproj` + cross-origin Bearer stripping), `hf` (RFC 7591 dynamic registration, PKCE, Device Flow polling, `0600`, `refresh_token`), `tui::text`, `tui::app`, `pay402`, `agent` (including `mcp-open-access` `0.6.0` `OptionalTip` Cashu NUT-24 auto-tip, guardrails, 402 single-retry, session/daily caps, news parsing, and opt-in standalone signing), `identity`, and `github`. |
+| `cargo test --bin llm` | **72 passed, 0 failed** | Covers `config`, `eval`, `install` (HF GGUF + auto-`mmproj` + cross-origin Bearer stripping), `hf` (RFC 7591 dynamic registration, PKCE, Device Flow polling, `0600`, `refresh_token`), `hf_advisor` (keyword-preserving HF search & recommendation), `mercari` (query parsing, DuckDuckGo web-search fallback, model extraction), `doctor`, `tui::text`, `tui::tabs::chat` (history parsing, URL extraction, Mercari card recovery), `tui::app`, `pay402`, `agent` (including `mcp-open-access` `0.6.0` `OptionalTip` Cashu NUT-24 auto-tip, guardrails, 402 single-retry, session/daily caps, news parsing, and opt-in standalone signing), `identity`, and `github`. |
 | Publishing the key, end to end | **Passed with a stand-in GitHub** | Device flow, first upload, a new key to the same gist, sign-out, from the CLI and the Agent tab. **Not run:** the real GitHub, its OAuth app, and a gist's real address. |
 | Agent payments, end to end | **Passed with stand-ins** | `llm agent` and the Agent tab (`80x24`, `120x50`) against a local Agent News, with stand-ins for its Lightning node, BTCPay and the wallet: x402 tip, declined tip, wrong network, donation invoice, past-limit invoice paid and repeated, signed tip. **Not run:** a real Lightning payment on testnet3 or mainnet, and a signature recognised by a live site. |
 | `cargo build --release` | **Succeeded (0 errors, 0 warnings)** | Built `target/release/llm` cleanly after rename with `RUSTC_WRAPPER="" RUSTFLAGS="-C link-arg=-fuse-ld=bfd" CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=cc` (because `~/.cargo/config.toml` references `sccache`/`clang`/`mold` absent from sandbox PATH). |

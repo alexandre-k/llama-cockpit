@@ -2,6 +2,7 @@ use crate::agent::{self, AgentEvent, Call, Client, Order, Proof, Reply};
 use crate::analyze::{self, AnalyzeEvent};
 use crate::api::{format_summary_plain, ApiClient, StreamEvent};
 use crate::config::{self, AppConfig, CATALOG};
+use crate::doctor;
 use crate::eval::{self, BenchEvent, EvalConfig, EvalEvent, DEFAULT_PAIRS};
 use crate::github::GitHub;
 use crate::hf;
@@ -17,8 +18,9 @@ use crate::tui::tabs::agent::{AgentField, AgentState, AgentView};
 use crate::tui::tabs::analyze_ocr::{AnalyzeOcrState, AnalyzeOcrSubView, LANG_PRESETS, OCR_MODES};
 use crate::tui::tabs::bench_eval::{BenchEvalState, BenchEvalSubView, StepPauseState, EVAL_SUITES};
 use crate::tui::tabs::chat::{
-    append_chat_history_markdown, chat_autocomplete_candidates, ChatMessage, ChatRole, ChatState,
-    MercariCardPreview,
+    append_chat_history_markdown, chat_autocomplete_candidates, export_chat_markdown,
+    list_saved_chat_sessions, load_latest_chat_session, save_chat_session, ChatMessage, ChatRole,
+    ChatState, MercariCardPreview, SavedChatSession,
 };
 use crate::tui::tabs::dashboard::DashboardState;
 use crate::tui::tabs::logs::{LogsState, LogsSubView};
@@ -26,7 +28,9 @@ use crate::tui::tabs::models::{ModelsState, ModelsSubView};
 use crate::tui::tabs::settings::SettingsState;
 use crate::tui::text::TextInput;
 use crate::watch;
-use crossterm::event::{KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
+use crossterm::event::{
+    KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
+};
 use mcp_open_access::x402_lightning::Network;
 use serde_json::json;
 use std::process::Stdio;
@@ -180,6 +184,16 @@ pub enum Modal {
         cards: Vec<crate::mercari::MercariProductCard>,
         selected: usize,
     },
+    /// Recover a previous chat conversation from `~/llm/chats`.
+    ChatHistory {
+        sessions: Vec<SavedChatSession>,
+        selected: usize,
+    },
+    /// Configure browser command in `~/llm/settings.json`.
+    BrowserEdit {
+        input: TextInput,
+        error: Option<String>,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -255,6 +269,10 @@ impl App {
         initial_tab: Tab,
     ) -> Self {
         let def_model = cfg.default_model();
+        let mut chat = ChatState::new(def_model.clone());
+        if let Some(latest) = load_latest_chat_session(&cfg.llm_home) {
+            chat.restore_session(latest);
+        }
         Self {
             cfg,
             api,
@@ -267,7 +285,7 @@ impl App {
             tick_count: 0,
             dashboard: DashboardState::default(),
             models: ModelsState::default(),
-            chat: ChatState::new(def_model.clone()),
+            chat,
             logs: LogsState::default(),
             analyze_ocr: AnalyzeOcrState::default(),
             bench_eval: BenchEvalState::new(def_model),
@@ -297,15 +315,43 @@ impl App {
         self.server_child.is_some()
     }
 
+    pub fn active_work_labels(&self) -> Vec<&'static str> {
+        let mut labels = Vec::new();
+        if self.has_owned_server() {
+            labels.push("TUI-managed llama-swap server");
+        }
+        if self.dashboard.install_running {
+            labels.push("Dashboard install/update");
+        }
+        if self.models.job_running {
+            labels.push("Model download");
+        }
+        if self.models.hf_ai_running {
+            labels.push("Hugging Face AI advisor");
+        }
+        if self.chat.streaming {
+            labels.push("Chat stream");
+        }
+        if self.bench_eval.eval_running {
+            labels.push("Eval run");
+        }
+        if self.bench_eval.bench_running {
+            labels.push("Bench run");
+        }
+        if self.analyze_ocr.a_running {
+            labels.push("Analyze");
+        }
+        if self.analyze_ocr.o_running {
+            labels.push("OCR");
+        }
+        if self.agent.running {
+            labels.push("Agent call");
+        }
+        labels
+    }
+
     pub fn has_active_work(&self) -> bool {
-        self.has_owned_server()
-            || self.dashboard.install_running
-            || self.models.job_running
-            || self.bench_eval.eval_running
-            || self.bench_eval.bench_running
-            || self.analyze_ocr.a_running
-            || self.analyze_ocr.o_running
-            || self.agent.running
+        !self.active_work_labels().is_empty()
     }
 
     pub fn toast(&mut self, msg: impl Into<String>, kind: ToastKind) {
@@ -327,6 +373,33 @@ impl App {
         self.spawn_cleanup_scan();
         self.spawn_errors_refresh();
         self.spawn_conversations_refresh();
+        self.refetch_missing_mercari_images();
+    }
+
+    pub fn refetch_missing_mercari_images(&self) {
+        let missing: Vec<mercari::MercariProductCard> = self
+            .chat
+            .mercari_cards
+            .iter()
+            .filter(|p| p.card.image_bytes.is_none() && !p.card.photo_url.is_empty())
+            .map(|p| p.card.clone())
+            .collect();
+        if missing.is_empty() {
+            return;
+        }
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let imgs = mercari::refetch_mercari_card_images(&missing).await;
+            if !imgs.is_empty() {
+                let _ = tx.send(AppEvent::MercariImagesRefetched(imgs));
+            }
+        });
+    }
+
+    fn restore_chat_session(&mut self, s: crate::tui::tabs::chat::SavedChatSession) {
+        save_chat_session(&self.cfg.llm_home, &self.chat);
+        self.chat.restore_session(s);
+        self.refetch_missing_mercari_images();
     }
 
     pub fn spawn_status_refresh(&self) {
@@ -721,6 +794,7 @@ impl App {
         self.models.hf_ai_error = None;
         self.models.hf_ai_picked_repo = None;
         self.models.hf_ai_picked_file = None;
+        self.models.hf_ai_queries.clear();
         self.models.hf_ai_scroll = 0;
 
         let tx = self.event_tx.clone();
@@ -737,6 +811,7 @@ impl App {
                 let _ = tx.send(AppEvent::HfSearchAiLoaded(res));
             }));
         } else {
+            self.models.hf_ai_queries = vec![query.clone()];
             tokio::spawn(async move {
                 let res = install::search_hf_gguf(&query)
                     .await
@@ -761,13 +836,22 @@ impl App {
         let api = self.api.clone();
         let model = self.hf_advisor_model();
         let query = self.models.hf_query.value().to_string();
+        let searched_queries = self.models.hf_ai_queries.clone();
         let repos = self.models.hf_repos.clone();
         let hw = self.hf_hw_context();
         let tx = self.event_tx.clone();
         self.hf_ai_handle = Some(tokio::spawn(async move {
-            hf_advisor::stream_recommend_repos(&api, &model, &query, &repos, &hw, |ev| {
-                let _ = tx.send(AppEvent::HfAdvisor(ev));
-            })
+            hf_advisor::stream_recommend_repos(
+                &api,
+                &model,
+                &query,
+                &searched_queries,
+                &repos,
+                &hw,
+                |ev| {
+                    let _ = tx.send(AppEvent::HfAdvisor(ev));
+                },
+            )
             .await;
         }));
     }
@@ -794,6 +878,136 @@ impl App {
         let tx = self.event_tx.clone();
         self.hf_ai_handle = Some(tokio::spawn(async move {
             hf_advisor::stream_recommend_file(&api, &model, &query, &files, &hw, |ev| {
+                let _ = tx.send(AppEvent::HfAdvisor(ev));
+            })
+            .await;
+        }));
+    }
+
+    fn current_hf_compare_candidate(&self) -> Option<crate::tui::tabs::models::CompareCandidate> {
+        use crate::tui::tabs::models::CompareCandidate;
+        if self.models.hf_focus_files {
+            let files = self.models.hf_files.as_ref()?;
+            let f = files.ggufs.get(self.models.hf_file_sel)?;
+            let base = f.path.rsplit('/').next().unwrap_or(&f.path).to_string();
+            return Some(CompareCandidate {
+                key: format!("{}/{}", files.repo_id, f.path),
+                repo_id: files.repo_id.clone(),
+                file_name: Some(base),
+                size_bytes: Some(f.size_bytes),
+                mmproj_bytes: files.best_mmproj.as_ref().map(|m| m.size_bytes),
+                url: format!("https://huggingface.co/{}/blob/main/{}", files.repo_id, f.path),
+            });
+        }
+        let repo = self.models.hf_repos.get(self.models.hf_repo_sel)?;
+        Some(CompareCandidate {
+            key: repo.id.clone(),
+            repo_id: repo.id.clone(),
+            file_name: None,
+            size_bytes: None,
+            mmproj_bytes: None,
+            url: format!("https://huggingface.co/{}", repo.id),
+        })
+    }
+
+    fn toggle_hf_compare(&mut self) {
+        let Some(cand) = self.current_hf_compare_candidate() else {
+            self.toast("Nothing highlighted to select.", ToastKind::Info);
+            return;
+        };
+        if let Some(pos) = self.models.compare_list.iter().position(|c| c.key == cand.key) {
+            self.models.compare_list.remove(pos);
+            self.toast(
+                format!("Removed from compare ({} selected)", self.models.compare_list.len()),
+                ToastKind::Info,
+            );
+        } else {
+            self.models.compare_list.push(cand);
+            self.toast(
+                format!("Selected for compare ({} selected)", self.models.compare_list.len()),
+                ToastKind::Ok,
+            );
+        }
+    }
+
+    fn copy_hf_selection(&mut self) {
+        if !self.models.compare_list.is_empty() {
+            let text = self
+                .models
+                .compare_list
+                .iter()
+                .enumerate()
+                .map(|(i, c)| format!("{}. {}", i + 1, c.format_line()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            self.copy_to_clipboard(&text);
+            return;
+        }
+        if let Some(cand) = self.current_hf_compare_candidate() {
+            self.copy_to_clipboard(&cand.format_line());
+        } else {
+            self.toast("Nothing selected to copy.", ToastKind::Info);
+        }
+    }
+
+    fn start_hf_ai_compare(&mut self) {
+        let mut candidates: Vec<String> = self
+            .models
+            .compare_list
+            .iter()
+            .map(|c| c.format_line())
+            .collect();
+        if candidates.len() == 1 {
+            if let Some(cur) = self.current_hf_compare_candidate() {
+                if self.models.compare_list.first().map(|c| &c.key) != Some(&cur.key) {
+                    candidates.push(cur.format_line());
+                }
+            }
+        }
+        if candidates.is_empty() {
+            if self.models.hf_focus_files {
+                if let Some(files) = &self.models.hf_files {
+                    let mm = files.best_mmproj.as_ref().map(|m| m.size_bytes);
+                    for f in files.ggufs.iter().take(5) {
+                        let base = f.path.rsplit('/').next().unwrap_or(&f.path);
+                        let sz = crate::orphans::fmt_gib(f.size_bytes);
+                        let mm_note = mm
+                            .map(|m| format!(" (+ {} vision)", crate::orphans::fmt_gib(m)))
+                            .unwrap_or_default();
+                        candidates.push(format!("{} / {} — {}{}", files.repo_id, base, sz, mm_note));
+                    }
+                }
+            } else {
+                for r in self.models.hf_repos.iter().take(5) {
+                    candidates.push(format!(
+                        "{} (downloads: {}, vision: {})",
+                        r.id, r.downloads, r.has_vision_tag
+                    ));
+                }
+            }
+        }
+        if candidates.is_empty() {
+            self.toast("Search or select models first (/ or x).", ToastKind::Info);
+            return;
+        }
+
+        self.cancel_hf_ai();
+        self.models.hf_ai_running = true;
+        self.models.hf_ai_status = "Comparing models...".into();
+        self.models.hf_ai_answer.clear();
+        self.models.hf_ai_error = None;
+        self.models.hf_ai_scroll = 0;
+        let api = self.api.clone();
+        let model = self
+            .models
+            .hf_ai_model
+            .clone()
+            .unwrap_or_else(|| self.cfg.default_model());
+        let query = self.models.hf_query.value().trim().to_string();
+        let hw = self.hf_hw_context();
+        let tx = self.event_tx.clone();
+        self.hf_ai_handle = Some(tokio::spawn(async move {
+            hf_advisor::stream_compare_models(&api, &model, &query, &candidates, &hw, |ev| {
                 let _ = tx.send(AppEvent::HfAdvisor(ev));
             })
             .await;
@@ -861,6 +1075,12 @@ impl App {
             return;
         }
         self.chat.input.clear();
+        if raw == "/export" || raw.starts_with("/export ") {
+            let arg = raw.strip_prefix("/export").unwrap_or("").trim();
+            let custom = if arg.is_empty() { None } else { Some(arg) };
+            self.export_current_chat_markdown(custom);
+            return;
+        }
         match raw.as_str() {
             "exit" | "quit" => {
                 self.mode = InputMode::Normal;
@@ -886,8 +1106,12 @@ impl App {
                 });
                 return;
             }
-            "/reset" => {
-                self.chat.reset();
+            "/reset" | "/new" => {
+                self.new_chat_session();
+                return;
+            }
+            "/retry" => {
+                self.retry_last_chat();
                 return;
             }
             "/stats" => {
@@ -901,7 +1125,28 @@ impl App {
                 });
                 return;
             }
+            "/history" => {
+                save_chat_session(&self.cfg.llm_home, &self.chat);
+                let sessions = list_saved_chat_sessions(&self.cfg.llm_home);
+                if sessions.is_empty() {
+                    self.toast("No saved conversations in ~/llm/chats yet.", ToastKind::Info);
+                } else {
+                    self.open_modal(Modal::ChatHistory {
+                        sessions,
+                        selected: 0,
+                    });
+                }
+                return;
+            }
             _ => {}
+        }
+
+        if doctor::has_doctor_mention(&raw) && doctor::extract_doctor_query(&raw).is_none() {
+            self.chat.history.push(ChatMessage {
+                role: ChatRole::Notice,
+                content: "Usage: @doctor <your health or medicine question>".into(),
+            });
+            return;
         }
 
         if self.chat.streaming {
@@ -915,6 +1160,54 @@ impl App {
             "you",
             &raw,
         );
+        save_chat_session(&self.cfg.llm_home, &self.chat);
+        self.dispatch_chat_prompt(raw);
+    }
+
+    fn retry_last_chat(&mut self) {
+        if self.chat.streaming {
+            self.toast("Wait for current reply or press Esc to cancel.", ToastKind::Warn);
+            return;
+        }
+        let Some(user_idx) = self
+            .chat
+            .history
+            .iter()
+            .rposition(|m| matches!(m.role, ChatRole::User))
+        else {
+            self.toast("No user message to re-execute.", ToastKind::Info);
+            return;
+        };
+        let raw = self.chat.history[user_idx].content.clone();
+        self.chat.history.truncate(user_idx + 1);
+        while self
+            .chat
+            .api_messages
+            .last()
+            .and_then(|m| m.get("role").and_then(|r| r.as_str()))
+            == Some("assistant")
+        {
+            self.chat.api_messages.pop();
+        }
+        let already_has_user = self
+            .chat
+            .api_messages
+            .last()
+            .map(|m| {
+                m.get("role").and_then(|r| r.as_str()) == Some("user")
+                    && m.get("content").and_then(|c| c.as_str()) == Some(raw.as_str())
+            })
+            .unwrap_or(false);
+        if !already_has_user {
+            self.chat
+                .api_messages
+                .push(json!({"role": "user", "content": raw}));
+        }
+        save_chat_session(&self.cfg.llm_home, &self.chat);
+        self.dispatch_chat_prompt(raw);
+    }
+
+    fn dispatch_chat_prompt(&mut self, raw: String) {
         self.chat.streaming = true;
         self.chat.stream_status = "waiting for server...".into();
         self.chat.live_reasoning.clear();
@@ -922,6 +1215,33 @@ impl App {
         self.chat.live_tokens = 0;
         self.chat.live_tps = 0.0;
         self.chat.scroll_from_bottom = 0;
+
+        if let Some(question) = doctor::extract_doctor_query(&raw) {
+            let fallback_rows = self.cfg.read_installed_models();
+            let selection = doctor::select_doctor_models(&self.models.installed, &fallback_rows);
+            let labels = selection.all_labels();
+            let notice = if labels.is_empty() {
+                "(@doctor: no Ayurveda or Chinese medicine models installed)".to_string()
+            } else {
+                format!("(@doctor consulting {})", labels.join(" · "))
+            };
+            self.chat.history.push(ChatMessage {
+                role: ChatRole::Notice,
+                content: notice,
+            });
+            let api = self.api.clone();
+            let tx = self.event_tx.clone();
+            let fast = self.chat.fast;
+            self.chat_handle = Some(tokio::spawn(async move {
+                let tx_ev = tx.clone();
+                let res = doctor::run_doctor_chat(&api, &question, &selection, fast, move |ev| {
+                    let _ = tx_ev.send(AppEvent::ChatStream(ev));
+                })
+                .await;
+                let _ = tx.send(AppEvent::ChatDone(res));
+            }));
+            return;
+        }
 
         if let Some(criteria) = mercari::extract_mercari_query(&raw) {
             let model_id = mercari::select_mercari_model(
@@ -1744,6 +2064,9 @@ impl App {
                     self.handle_key(key);
                 }
             }
+            AppEvent::Mouse(mouse) => {
+                self.handle_mouse(mouse);
+            }
             AppEvent::Resize => {}
             AppEvent::Tick => {
                 self.tick_count = self.tick_count.wrapping_add(1);
@@ -1896,6 +2219,7 @@ impl App {
                 match res {
                     Ok(repos) => {
                         self.models.hf_repos = repos;
+                        self.models.sort_hf_repos();
                         self.models.hf_repo_sel = 0;
                         self.models.hf_focus_files = false;
                         if self.models.hf_repos.is_empty() {
@@ -1908,18 +2232,20 @@ impl App {
             AppEvent::HfSearchAiLoaded(res) => {
                 self.models.hf_searching = false;
                 match res {
-                    Ok((repos, used_ai, note)) => {
-                        self.models.hf_repos = repos;
+                    Ok(search_res) => {
+                        self.models.hf_repos = search_res.repos;
+                        self.models.sort_hf_repos();
+                        self.models.hf_ai_queries = search_res.queries;
                         self.models.hf_repo_sel = 0;
                         self.models.hf_focus_files = false;
                         if self.models.hf_repos.is_empty() {
                             self.models.hf_error = Some("No GGUF repos found.".into());
                         }
-                        if let Some(n) = note {
+                        if let Some(n) = search_res.note {
                             self.models.hf_ai_running = false;
                             self.models.hf_ai_status.clear();
                             self.models.hf_ai_error = Some(n);
-                        } else if used_ai && !self.models.hf_repos.is_empty() {
+                        } else if search_res.used_ai && !self.models.hf_repos.is_empty() {
                             self.start_hf_ai_recommend_repos();
                         } else {
                             self.models.hf_ai_running = false;
@@ -2024,6 +2350,7 @@ impl App {
                             .api_messages
                             .push(json!({"role": "assistant", "content": ans}));
                         self.chat.last_stats = Some(stats);
+                        save_chat_session(&self.cfg.llm_home, &self.chat);
                     }
                     Err(e) => {
                         if !live_r.is_empty() {
@@ -2051,6 +2378,9 @@ impl App {
                     cards.into_iter().map(MercariCardPreview::from_card).collect();
                 self.chat.mercari_sel = 0;
                 self.chat.show_mercari_overview = !self.chat.mercari_cards.is_empty();
+            }
+            AppEvent::MercariImagesRefetched(imgs) => {
+                self.chat.apply_mercari_images(imgs);
             }
             AppEvent::WatchItem(entry) => {
                 if self.logs.watch_entries.len() >= 500 {
@@ -2330,8 +2660,8 @@ impl App {
                 }
                 KeyCode::Char('o') | KeyCode::Enter => {
                     if let Some(card) = cards.get(selected) {
-                        let _ = std::process::Command::new("xdg-open").arg(&card.url).spawn();
-                        self.toast(format!("Opening {}", card.url), ToastKind::Info);
+                        let url = card.url.clone();
+                        self.launch_browser(&url);
                     }
                     self.modal = Some(Modal::MercariZoom { cards, selected });
                 }
@@ -2341,7 +2671,86 @@ impl App {
                     }
                     self.modal = Some(Modal::MercariZoom { cards, selected });
                 }
+                KeyCode::Char('c') => {
+                    if let Some(card) = cards.get(selected) {
+                        self.copy_to_clipboard(&card.url);
+                    }
+                    self.modal = Some(Modal::MercariZoom { cards, selected });
+                }
                 _ => self.modal = Some(Modal::MercariZoom { cards, selected }),
+            },
+            Modal::ChatHistory { sessions, mut selected } => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') => self.mode = InputMode::Normal,
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if !sessions.is_empty() {
+                        selected = (selected + 1) % sessions.len();
+                    }
+                    self.modal = Some(Modal::ChatHistory { sessions, selected });
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    if !sessions.is_empty() {
+                        selected = if selected == 0 { sessions.len() - 1 } else { selected - 1 };
+                    }
+                    self.modal = Some(Modal::ChatHistory { sessions, selected });
+                }
+                KeyCode::Enter => {
+                    self.mode = InputMode::Normal;
+                    if let Some(s) = sessions.get(selected).cloned() {
+                        self.restore_chat_session(s);
+                        self.toast("Restored conversation history.", ToastKind::Ok);
+                    }
+                }
+                _ => self.modal = Some(Modal::ChatHistory { sessions, selected }),
+            },
+            Modal::BrowserEdit { mut input, error: _ } => match key.code {
+                KeyCode::Esc => self.mode = InputMode::Normal,
+                KeyCode::Enter => {
+                    let val = input.value().trim().to_string();
+                    match self.cfg.set_browser_cmd(&val) {
+                        Ok(()) => {
+                            self.mode = InputMode::Normal;
+                            let saved = self.cfg.browser_cmd();
+                            self.settings.last_message =
+                                Some(format!("Browser saved to settings.json: {saved}"));
+                            self.toast(format!("Browser: {saved}"), ToastKind::Ok);
+                        }
+                        Err(e) => {
+                            self.modal = Some(Modal::BrowserEdit {
+                                input,
+                                error: Some(e.to_string()),
+                            });
+                        }
+                    }
+                }
+                KeyCode::Backspace => {
+                    input.backspace();
+                    self.modal = Some(Modal::BrowserEdit { input, error: None });
+                }
+                KeyCode::Delete => {
+                    input.delete();
+                    self.modal = Some(Modal::BrowserEdit { input, error: None });
+                }
+                KeyCode::Left => {
+                    input.move_left();
+                    self.modal = Some(Modal::BrowserEdit { input, error: None });
+                }
+                KeyCode::Right => {
+                    input.move_right();
+                    self.modal = Some(Modal::BrowserEdit { input, error: None });
+                }
+                KeyCode::Home => {
+                    input.home();
+                    self.modal = Some(Modal::BrowserEdit { input, error: None });
+                }
+                KeyCode::End => {
+                    input.end();
+                    self.modal = Some(Modal::BrowserEdit { input, error: None });
+                }
+                KeyCode::Char(c) => {
+                    input.insert_char(c);
+                    self.modal = Some(Modal::BrowserEdit { input, error: None });
+                }
+                _ => self.modal = Some(Modal::BrowserEdit { input, error: None }),
             },
             Modal::Pay(order) => match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => {
@@ -2645,7 +3054,7 @@ impl App {
                     KeyCode::Tab => {
                         let ac = chat_autocomplete_candidates(self.chat.input.value());
                         if let Some((cmd, _)) = ac.first() {
-                            let completed = if *cmd == "@mercari" {
+                            let completed = if *cmd == "@mercari" || *cmd == "@doctor" {
                                 format!("{cmd} ")
                             } else {
                                 cmd.to_string()
@@ -2771,15 +3180,17 @@ impl App {
             KeyCode::BackTab => { self.tab = self.tab.prev(); return; }
             KeyCode::Char('?') => { self.open_modal(Modal::Help); return; }
             KeyCode::Char('q') => {
-                if self.has_active_work() {
+                let active = self.active_work_labels();
+                if !active.is_empty() {
                     self.open_modal(Modal::Confirm {
                         title: "Quit llm tui".into(),
-                        message: "A TUI-managed server or background job is still running. Stop it and quit?".into(),
+                        message: format!("Still running: {}. Stop and quit?", active.join(", ")),
                         action: ConfirmAction::QuitApp,
                         alt_label: None,
                         alt_action: None,
                     });
                 } else {
+                    save_chat_session(&self.cfg.llm_home, &self.chat);
                     self.should_quit = true;
                 }
                 return;
@@ -2934,6 +3345,16 @@ impl App {
                     KeyCode::Char('4') => {
                         self.start_model_download("qwen3.5-4b".into(), false);
                     }
+                    KeyCode::Char('c') => {
+                        if let Some(&idx) = indices.get(self.models.catalog_sel) {
+                            let c = &CATALOG[idx];
+                            let txt = format!(
+                                "{} — {} GiB, ~{}G RAM — {} (https://huggingface.co/{})",
+                                c.name, c.gb, c.ram, c.what, c.repo
+                            );
+                            self.copy_to_clipboard(&txt);
+                        }
+                    }
                     _ => {}
                 }
             }
@@ -2996,7 +3417,19 @@ impl App {
                         ToastKind::Info,
                     );
                 }
+                KeyCode::Char('s') => {
+                    self.models.hf_sort = self.models.hf_sort.toggle();
+                    self.models.sort_hf_repos();
+                    self.models.hf_repo_sel = 0;
+                    self.toast(
+                        format!("Sorted repositories by: {}", self.models.hf_sort.label()),
+                        ToastKind::Info,
+                    );
+                }
                 KeyCode::Char('m') => self.open_model_picker(ModelPickerTarget::HfAdvisorModel),
+                KeyCode::Char('x') => self.toggle_hf_compare(),
+                KeyCode::Char('c') => self.copy_hf_selection(),
+                KeyCode::Char('C') => self.start_hf_ai_compare(),
                 KeyCode::Char('J') => {
                     self.models.hf_ai_scroll = self.models.hf_ai_scroll.saturating_add(1);
                 }
@@ -3036,32 +3469,216 @@ impl App {
         }
     }
 
+    fn copy_to_clipboard(&mut self, text: &str) {
+        use std::io::Write;
+        use std::process::{Command, Stdio};
+
+        let candidates: &[(&str, &[&str])] = &[
+            ("wl-copy", &[]),
+            ("xclip", &["-selection", "clipboard"]),
+            ("xsel", &["--clipboard", "--input"]),
+        ];
+        for (prog, args) in candidates {
+            if let Ok(mut child) = Command::new(prog)
+                .args(*args)
+                .stdin(Stdio::piped())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+            {
+                if let Some(mut stdin) = child.stdin.take() {
+                    let _ = stdin.write_all(text.as_bytes());
+                }
+                if child.wait().map(|s| s.success()).unwrap_or(false) {
+                    self.toast(format!("Copied: {text}"), ToastKind::Ok);
+                    return;
+                }
+            }
+        }
+        self.toast(
+            format!("No clipboard tool (wl-copy/xclip/xsel): {text}"),
+            ToastKind::Warn,
+        );
+    }
+
+    fn launch_browser(&mut self, target: &str) {
+        match self.cfg.open_in_browser(target) {
+            Ok(_) => self.toast(format!("Opening {target}"), ToastKind::Info),
+            Err(e) => self.toast(
+                format!(
+                    "Browser launch failed ({}): {e}. Press 'b' in Settings to change.",
+                    self.cfg.browser_cmd()
+                ),
+                ToastKind::Error,
+            ),
+        }
+    }
+
+    fn last_chat_url(&self) -> Option<String> {
+        for msg in self.chat.history.iter().rev() {
+            for word in msg.content.split_whitespace().rev() {
+                let clean = word.trim_matches(|c: char| {
+                    matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | '.' | ';')
+                });
+                if clean.starts_with("http://") || clean.starts_with("https://") {
+                    return Some(clean.to_string());
+                }
+            }
+        }
+        None
+    }
+
     fn open_mercari_picture(&mut self, card: &crate::mercari::MercariProductCard) {
         if let Some(ref bytes) = card.image_bytes {
             let dir = self.cfg.llm_home.join("chats").join("images");
             if std::fs::create_dir_all(&dir).is_ok() {
                 let path = dir.join(format!("{}.jpg", card.id));
                 if std::fs::write(&path, bytes).is_ok() {
-                    let _ = std::process::Command::new("xdg-open").arg(&path).spawn();
-                    self.toast(format!("Opened 720px picture: {}", path.display()), ToastKind::Info);
+                    let s = path.display().to_string();
+                    self.launch_browser(&s);
                     return;
                 }
             }
         }
         if !card.photo_url.is_empty() {
-            let _ = std::process::Command::new("xdg-open").arg(&card.photo_url).spawn();
-            self.toast(format!("Opening {}", card.photo_url), ToastKind::Info);
+            let url = crate::mercari::upgrade_mercari_photo_to_720px(&card.photo_url);
+            self.launch_browser(&url);
+            return;
+        }
+        self.toast("No photo available for this item.", ToastKind::Warn);
+    }
+
+    fn export_current_chat_markdown(&mut self, custom_path: Option<&str>) {
+        match export_chat_markdown(&self.cfg.llm_home, &self.chat, custom_path) {
+            Ok(path) => {
+                self.toast(format!("Exported chat to {}", path.display()), ToastKind::Ok);
+            }
+            Err(e) => {
+                self.toast(format!("Export failed: {e}"), ToastKind::Warn);
+            }
+        }
+    }
+
+    fn new_chat_session(&mut self) {
+        if self.chat.streaming {
+            if let Some(h) = self.chat_handle.take() {
+                h.abort();
+            }
+            self.chat.streaming = false;
+        }
+        save_chat_session(&self.cfg.llm_home, &self.chat);
+        self.chat.reset();
+        self.toast(
+            "Started new chat (press '[' or 'H' to switch back).",
+            ToastKind::Info,
+        );
+    }
+
+    fn switch_chat_relative(&mut self, delta: isize) {
+        if self.chat.streaming {
+            self.toast("Wait for current reply or press Esc to cancel.", ToastKind::Warn);
+            return;
+        }
+        save_chat_session(&self.cfg.llm_home, &self.chat);
+        let sessions = list_saved_chat_sessions(&self.cfg.llm_home);
+        if sessions.is_empty() {
+            self.toast("No saved conversations in ~/llm/chats yet.", ToastKind::Info);
+            return;
+        }
+        let cur_idx = self
+            .chat
+            .chat_log_path
+            .as_ref()
+            .and_then(|p| sessions.iter().position(|s| &s.log_path == p));
+        let target_idx = match cur_idx {
+            Some(idx) => {
+                let next = idx as isize + delta;
+                if next < 0 {
+                    self.toast("Already at newest saved chat.", ToastKind::Info);
+                    return;
+                }
+                let next = next as usize;
+                if next >= sessions.len() {
+                    self.toast("Already at oldest saved chat.", ToastKind::Info);
+                    return;
+                }
+                next
+            }
+            None => {
+                if delta > 0 {
+                    0
+                } else {
+                    self.toast("Already at newest chat.", ToastKind::Info);
+                    return;
+                }
+            }
+        };
+        let target = sessions[target_idx].clone();
+        let preview = target.preview();
+        self.restore_chat_session(target);
+        self.toast(
+            format!(
+                "Chat {}/{}: {}",
+                target_idx + 1,
+                sessions.len(),
+                crate::tui::text::truncate_display(&preview, 44)
+            ),
+            ToastKind::Ok,
+        );
+    }
+
+    fn handle_mouse(&mut self, mouse: MouseEvent) {
+        if self.tab != Tab::Chat || self.modal.is_some() {
+            return;
+        }
+        match mouse.kind {
+            MouseEventKind::Down(MouseButton::Left) => {
+                let hit = self
+                    .chat
+                    .link_regions
+                    .borrow()
+                    .iter()
+                    .find(|h| {
+                        mouse.column >= h.rect.x
+                            && mouse.column < h.rect.x + h.rect.width
+                            && mouse.row >= h.rect.y
+                            && mouse.row < h.rect.y + h.rect.height
+                    })
+                    .map(|h| h.url.clone());
+                if let Some(url) = hit {
+                    self.launch_browser(&url);
+                }
+            }
+            MouseEventKind::ScrollUp => {
+                self.chat.scroll_from_bottom = self.chat.scroll_from_bottom.saturating_add(3);
+            }
+            MouseEventKind::ScrollDown => {
+                self.chat.scroll_from_bottom = self.chat.scroll_from_bottom.saturating_sub(3);
+            }
+            _ => {}
         }
     }
 
     fn handle_chat_key(&mut self, key: KeyEvent) {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('l') {
-            self.chat.reset();
+            self.new_chat_session();
             return;
         }
         match key.code {
             KeyCode::Char('i') | KeyCode::Enter => {
                 self.mode = InputMode::Editing;
+            }
+            KeyCode::Char('n') => {
+                self.new_chat_session();
+            }
+            KeyCode::Char('r') => {
+                self.retry_last_chat();
+            }
+            KeyCode::Char('[') => {
+                self.switch_chat_relative(1);
+            }
+            KeyCode::Char(']') => {
+                self.switch_chat_relative(-1);
             }
             KeyCode::Char('m') => self.open_model_picker(ModelPickerTarget::ChatModel),
             KeyCode::Char('t') => {
@@ -3120,9 +3737,36 @@ impl App {
             KeyCode::Char('o') => {
                 if let Some(prev) = self.chat.mercari_cards.get(self.chat.mercari_sel) {
                     let url = prev.card.url.clone();
-                    let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
-                    self.toast(format!("Opening {url}"), ToastKind::Info);
+                    self.launch_browser(&url);
+                } else if let Some(url) = self.last_chat_url() {
+                    self.launch_browser(&url);
+                } else {
+                    self.toast(
+                        "No URL in chat to open. Configure browser in Settings ('b').",
+                        ToastKind::Info,
+                    );
                 }
+            }
+            KeyCode::Char('c') => {
+                if let Some(prev) = self.chat.mercari_cards.get(self.chat.mercari_sel) {
+                    let url = prev.card.url.clone();
+                    self.copy_to_clipboard(&url);
+                }
+            }
+            KeyCode::Char('H') => {
+                save_chat_session(&self.cfg.llm_home, &self.chat);
+                let sessions = list_saved_chat_sessions(&self.cfg.llm_home);
+                if sessions.is_empty() {
+                    self.toast("No saved conversations in ~/llm/chats yet.", ToastKind::Info);
+                } else {
+                    self.open_modal(Modal::ChatHistory {
+                        sessions,
+                        selected: 0,
+                    });
+                }
+            }
+            KeyCode::Char('E') => {
+                self.export_current_chat_markdown(None);
             }
             KeyCode::Char('p') => {
                 if let Some(prev) = self.chat.mercari_cards.get(self.chat.mercari_sel).cloned() {
@@ -3471,6 +4115,12 @@ impl App {
     fn handle_settings_key(&mut self, key: KeyEvent) {
         match key.code {
             KeyCode::Char('v') => self.settings.reveal_key = !self.settings.reveal_key,
+            KeyCode::Char('b') => {
+                self.open_modal(Modal::BrowserEdit {
+                    input: TextInput::new(self.cfg.browser_cmd()),
+                    error: None,
+                });
+            }
             KeyCode::Char('o') => match config::apply_key_action(&self.cfg, "on") {
                 Ok(r) => {
                     self.settings.last_message = Some(r.message.clone());
@@ -3563,12 +4213,7 @@ impl App {
                 code: "Browser PKCE".into(),
                 uri: auth_url.clone(),
             });
-            let _ = std::process::Command::new("xdg-open")
-                .arg(&auth_url)
-                .stdin(std::process::Stdio::null())
-                .stdout(std::process::Stdio::null())
-                .stderr(std::process::Stdio::null())
-                .spawn();
+            let _ = cfg.open_in_browser(&auth_url);
             let res = hf::finish_pkce_login(&cfg, listener, &client, &state, &verifier)
                 .await
                 .map(|s| {
@@ -3669,9 +4314,36 @@ pub mod tests {
         app.models.job_running = true;
         app.handle_key(key(KeyCode::Char('q')));
         assert!(!app.should_quit);
-        assert!(matches!(app.modal, Some(Modal::Confirm { .. })));
+        match app.modal {
+            Some(Modal::Confirm { ref message, .. }) => {
+                assert!(message.contains("Model download"), "message was: {message}");
+            }
+            _ => panic!("expected Confirm modal"),
+        }
         app.handle_key(key(KeyCode::Char('y')));
         assert!(app.should_quit);
+    }
+
+    #[tokio::test]
+    async fn test_retry_last_chat_trims_error_and_prepares_stream() {
+        let mut app = test_app();
+        app.tab = Tab::Chat;
+        app.chat.push_user_message("hello world".into());
+        app.chat.api_messages.pop(); // simulate ChatDone(Err) popping user msg
+        app.chat.history.push(ChatMessage {
+            role: ChatRole::Error,
+            content: "connection refused".into(),
+        });
+
+        app.handle_key(key(KeyCode::Char('r')));
+        assert!(app.chat.streaming);
+        assert_eq!(app.chat.history.len(), 1);
+        assert!(matches!(app.chat.history[0].role, ChatRole::User));
+        assert_eq!(app.chat.api_messages.len(), 1);
+        assert_eq!(app.chat.api_messages[0]["content"], "hello world");
+        if let Some(h) = app.chat_handle.take() {
+            h.abort();
+        }
     }
 
     /// Take the app's own events until its agent step has ended.

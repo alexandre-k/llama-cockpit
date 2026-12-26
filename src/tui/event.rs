@@ -3,7 +3,7 @@ use crate::analyze::AnalyzeEvent;
 use crate::api::{RunStats, StreamEvent};
 use crate::config::InstalledModelRow;
 use crate::eval::{BenchEvent, EvalEvent};
-use crate::hf_advisor::HfAdvisorEvent;
+use crate::hf_advisor::{HfAdvisorEvent, HfAiSearchResult};
 use crate::install::{DiagRelease, HfRepo, HfRepoFiles, ProgressMsg, StatusSnapshot};
 use crate::mercari::MercariProductCard;
 use crate::monitor::MonitorSnapshot;
@@ -11,11 +11,12 @@ use crate::ocr::OcrEvent;
 use crate::orphans::CleanupReport;
 use crate::show::{ActivitySummary, ConversationDetail};
 use crate::watch::{ErrorEntry, WatchEntry};
-use crossterm::event::KeyEvent;
+use crossterm::event::{KeyEvent, MouseEvent};
 
 #[derive(Debug)]
 pub enum AppEvent {
     Key(KeyEvent),
+    Mouse(MouseEvent),
     Resize,
     Tick,
     RefreshTick,
@@ -37,7 +38,7 @@ pub enum AppEvent {
     ModelJobDone(Result<String, String>),
     CleanupLoaded(CleanupReport),
     HfSearchLoaded(Result<Vec<HfRepo>, String>),
-    HfSearchAiLoaded(Result<(Vec<HfRepo>, bool, Option<String>), String>),
+    HfSearchAiLoaded(Result<HfAiSearchResult, String>),
     HfFilesLoaded(Result<HfRepoFiles, String>),
     HfAdvisor(HfAdvisorEvent),
 
@@ -45,6 +46,7 @@ pub enum AppEvent {
     ChatStream(StreamEvent),
     ChatDone(Result<(String, String, RunStats), String>),
     MercariResults(Vec<MercariProductCard>),
+    MercariImagesRefetched(Vec<(String, Vec<u8>)>),
 
     // Logs (Watch / Errors / Show)
     WatchItem(WatchEntry),

@@ -129,7 +129,9 @@ pub fn render(f: &mut Frame, area: Rect, cfg: &AppConfig, state: &SettingsState)
     let models_dir_s = cfg.models_dir.display().to_string();
     let port_s = cfg.port.to_string();
     let def_model_s = cfg.default_model();
+    let browser_s = format!("{} (press 'b' to edit · {})", cfg.browser_cmd(), cfg.settings_path().display());
     let rows = vec![
+        Row::new(["Browser", browser_s.as_str()]).style(Style::default().fg(ACCENT)),
         Row::new(["LLM_HOME", llm_home_s.as_str()]).style(Style::default().fg(FG)),
         Row::new(["LLM_MODELS", models_dir_s.as_str()]),
         Row::new(["LLM_HOST", cfg.listen_host.as_str()]),

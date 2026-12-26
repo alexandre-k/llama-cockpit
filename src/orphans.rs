@@ -147,6 +147,16 @@ pub fn fmt_gb(n: u64) -> String {
     }
 }
 
+pub fn fmt_gib(n: u64) -> String {
+    const GIB: f64 = 1_073_741_824.0;
+    const MIB: f64 = 1_048_576.0;
+    if n >= 104_857_600 {
+        format!("{:.2} GiB", n as f64 / GIB)
+    } else {
+        format!("{:.0} MiB", n as f64 / MIB)
+    }
+}
+
 fn norm(s: &str) -> String {
     s.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect()
 }

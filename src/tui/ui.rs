@@ -168,12 +168,12 @@ fn render_bottom_bar(f: &mut Frame, area: Rect, app: &App) {
         InputMode::Modal => "Esc: close · Enter: confirm · j/k: move/scroll",
         InputMode::Normal => match app.tab {
             Tab::Dashboard => "s:start S:start+upd x:stop I:install u:upd d:diag l:logs r:refresh ?:help q:quit",
-            Tab::Models => "h/l:view j/k:sel d:default c:ctx v:vision /:filter Enter:get 4:add-4b m:mv r:rescan ?:help q:quit",
-            Tab::Chat => "i/Enter:type ↑/↓:scroll ←/→:mercari z:zoom o:open v:overview m:model Esc:cancel ?:help q:quit",
+            Tab::Models => "h/l:view j/k:sel x:select c:copy C:compare d:default /:filter Enter:get ?:help q:quit",
+            Tab::Chat => "i/Enter:type r:retry n:new [/]:switch H:hist E:export R:details ↑/↓:scroll z:zoom o:open ?:help q:quit",
             Tab::Logs => "w:watch e:errors h:show p:pause W:err-watch +/-:limit F:follow H:hist R:think ?:help q:quit",
             Tab::AnalyzeOcr => "a:analyze o:ocr j/k:field Enter/i:edit Space:cycle m:model R:run Esc:cancel ?:help q:quit",
             Tab::BenchEval => "b:bench e:eval m:model r:run s:suite J:judge f:fast N:no-run S:step Esc:stop ?:help q:quit",
-            Tab::Settings => "v:reveal o:on f:off n:new r:regen-config ?:help q:quit",
+            Tab::Settings => "b:browser v:reveal o:on f:off n:new r:regen-config ?:help q:quit",
             Tab::Agent => "w:news/tools r:load e:args Enter:call p:pay Q:QR n:net s:sign ?:help q:quit",
         },
     };
@@ -479,7 +479,7 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
             };
             let outer = Block::default()
                 .title(format!(
-                    " Mercari Product ({}/{n} · ←/→ switch · p: 720px pic · o/Enter: open link · Esc: close) ",
+                    " Mercari Product ({}/{n} · ←/→ switch · p: 720px pic · c: copy · o/Enter: open · Esc: close) ",
                     idx + 1
                 ))
                 .borders(Borders::ALL)
@@ -555,6 +555,61 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
                     .block(detail_block)
                     .wrap(Wrap { trim: false }),
                 cols[1],
+            );
+        }
+        Modal::ChatHistory { sessions, selected } => {
+            let rect = centered_rect(area, 86, 70);
+            f.render_widget(Clear, rect);
+            let items: Vec<ListItem> = sessions
+                .iter()
+                .map(|s| ListItem::new(s.preview()))
+                .collect();
+            let list = List::new(items)
+                .block(
+                    Block::default()
+                        .title(" Recover Conversation History (j/k · Enter restore · Esc close) ")
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(ACCENT)),
+                )
+                .highlight_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
+                .highlight_symbol("▸ ");
+            let mut ls = ListState::default();
+            if !sessions.is_empty() {
+                ls.select(Some((*selected).min(sessions.len() - 1)));
+            }
+            f.render_stateful_widget(list, rect, &mut ls);
+        }
+        Modal::BrowserEdit { input, error } => {
+            let rect = centered_rect(area, 72, 26);
+            f.render_widget(Clear, rect);
+            let mut lines = vec![
+                Line::from(Span::styled(
+                    "Browser command (stored in ~/llm/settings.json):",
+                    Style::default().fg(MUTED),
+                )),
+                Line::from(Span::styled(
+                    "Examples: xdg-open · firefox · flatpak run org.mozilla.firefox · flatpak run com.brave.Browser",
+                    Style::default().fg(MUTED),
+                )),
+                Line::from(""),
+                Line::from(vec![
+                    Span::styled("> ", Style::default().fg(ACCENT)),
+                    Span::raw(input.value()),
+                    Span::styled("▏", Style::default().fg(ACCENT)),
+                ]),
+            ];
+            if let Some(err) = error {
+                lines.push(Line::from(""));
+                lines.push(Line::from(Span::styled(err.clone(), Style::default().fg(ERR))));
+            }
+            f.render_widget(
+                Paragraph::new(lines).block(
+                    Block::default()
+                        .title(" Configure Browser (Enter save · Esc cancel) ")
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(ACCENT)),
+                ),
+                rect,
             );
         }
     }

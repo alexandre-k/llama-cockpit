@@ -1,7 +1,7 @@
 use crate::config::{InstalledModelRow, CATALOG};
 use crate::hf_advisor::clean_recommendation_text;
 use crate::install::{HfRepo, HfRepoFiles};
-use crate::orphans::{fmt_gb, CleanupReport};
+use crate::orphans::{fmt_gb, fmt_gib, CleanupReport};
 use crate::tui::app::DownloadProgress;
 use crate::tui::text::{truncate_display, TextInput};
 use crate::tui::ui::{ACCENT, ERR, FG, MUTED, OK, WARN};
@@ -10,6 +10,108 @@ use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Gauge, Paragraph, Row, Table, TableState, Wrap};
 use ratatui::Frame;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum HfSortMode {
+    #[default]
+    Relevance,
+    Downloads,
+}
+
+impl HfSortMode {
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::Relevance => Self::Downloads,
+            Self::Downloads => Self::Relevance,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Relevance => "Relevance",
+            Self::Downloads => "Downloads",
+        }
+    }
+}
+
+pub fn extract_search_tokens(query: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    for w in query.split_whitespace() {
+        let low = w.trim().to_ascii_lowercase();
+        if !low.is_empty() && !tokens.contains(&low) {
+            tokens.push(low);
+        }
+    }
+    tokens
+}
+
+pub fn repo_keyword_match_count(repo_id: &str, tokens: &[String]) -> usize {
+    let id_l = repo_id.to_ascii_lowercase();
+    tokens.iter().filter(|t| id_l.contains(t.as_str())).count()
+}
+
+pub fn sort_hf_repos_by(repos: &mut [HfRepo], query: &str, mode: HfSortMode) {
+    match mode {
+        HfSortMode::Downloads => {
+            repos.sort_by(|a, b| b.downloads.cmp(&a.downloads).then(a.id.cmp(&b.id)));
+        }
+        HfSortMode::Relevance => {
+            let tokens = extract_search_tokens(query);
+            let q_norm = query.trim().to_ascii_lowercase();
+            let q_hyphen = q_norm.replace(' ', "-");
+            let q_under = q_norm.replace(' ', "_");
+            repos.sort_by(|a, b| {
+                let a_id = a.id.to_ascii_lowercase();
+                let b_id = b.id.to_ascii_lowercase();
+                let a_exact = !q_norm.is_empty()
+                    && (a_id.contains(&q_norm) || a_id.contains(&q_hyphen) || a_id.contains(&q_under));
+                let b_exact = !q_norm.is_empty()
+                    && (b_id.contains(&q_norm) || b_id.contains(&q_hyphen) || b_id.contains(&q_under));
+                let a_cnt = repo_keyword_match_count(&a.id, &tokens);
+                let b_cnt = repo_keyword_match_count(&b.id, &tokens);
+                b_exact
+                    .cmp(&a_exact)
+                    .then(b_cnt.cmp(&a_cnt))
+                    .then(b.downloads.cmp(&a.downloads))
+                    .then(a.id.cmp(&b.id))
+            });
+        }
+    }
+}
+
+/// Returns `(summary_line, all_keywords_matched_in_some_repo)` for the given query and repos.
+pub fn hf_keyword_match_summary(query: &str, repos: &[HfRepo]) -> Option<(String, bool)> {
+    let tokens = extract_search_tokens(query);
+    if tokens.is_empty() || repos.is_empty() {
+        return None;
+    }
+    let per_kw: Vec<String> = tokens
+        .iter()
+        .map(|t| {
+            let c = repos
+                .iter()
+                .filter(|r| r.id.to_ascii_lowercase().contains(t.as_str()))
+                .count();
+            format!("\"{t}\" ({c})")
+        })
+        .collect();
+    let both_count = repos
+        .iter()
+        .filter(|r| repo_keyword_match_count(&r.id, &tokens) == tokens.len())
+        .count();
+    let status = if tokens.len() >= 2 {
+        if both_count > 0 {
+            format!("all {} keywords matched in {both_count} repo(s)", tokens.len())
+        } else {
+            "no single repo matched all keywords".to_string()
+        }
+    } else if both_count > 0 {
+        format!("matched in {both_count} repo(s)")
+    } else {
+        "no direct repo-name match".to_string()
+    };
+    Some((format!("Keywords: {} — {status}", per_kw.join(" · ")), both_count > 0))
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelsSubView {
@@ -56,6 +158,7 @@ pub struct ModelsState {
     pub hf_searching: bool,
     pub hf_repos: Vec<HfRepo>,
     pub hf_repo_sel: usize,
+    pub hf_sort: HfSortMode,
     pub hf_files: Option<HfRepoFiles>,
     pub hf_file_sel: usize,
     pub hf_focus_files: bool,
@@ -68,7 +171,44 @@ pub struct ModelsState {
     pub hf_ai_error: Option<String>,
     pub hf_ai_picked_repo: Option<String>,
     pub hf_ai_picked_file: Option<String>,
+    pub hf_ai_queries: Vec<String>,
     pub hf_ai_scroll: u16,
+    pub compare_list: Vec<CompareCandidate>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CompareCandidate {
+    pub key: String,
+    pub repo_id: String,
+    pub file_name: Option<String>,
+    pub size_bytes: Option<u64>,
+    pub mmproj_bytes: Option<u64>,
+    pub url: String,
+}
+
+impl CompareCandidate {
+    pub fn format_line(&self) -> String {
+        match (&self.file_name, self.size_bytes) {
+            (Some(file), Some(sz)) => {
+                if let Some(mm) = self.mmproj_bytes {
+                    format!(
+                        "{} / {} — {} (+ {} vision = {} total) | {}",
+                        self.repo_id,
+                        file,
+                        fmt_gib(sz),
+                        fmt_gib(mm),
+                        fmt_gib(sz.saturating_add(mm)),
+                        self.url
+                    )
+                } else {
+                    format!("{} / {} — {} | {}", self.repo_id, file, fmt_gib(sz), self.url)
+                }
+            }
+            (Some(file), None) => format!("{} / {} | {}", self.repo_id, file, self.url),
+            (None, Some(sz)) => format!("{} — {} | {}", self.repo_id, fmt_gib(sz), self.url),
+            (None, None) => format!("{} | {}", self.repo_id, self.url),
+        }
+    }
 }
 
 impl Default for ModelsState {
@@ -91,6 +231,7 @@ impl Default for ModelsState {
             hf_searching: false,
             hf_repos: Vec::new(),
             hf_repo_sel: 0,
+            hf_sort: HfSortMode::Relevance,
             hf_files: None,
             hf_file_sel: 0,
             hf_focus_files: false,
@@ -103,12 +244,18 @@ impl Default for ModelsState {
             hf_ai_error: None,
             hf_ai_picked_repo: None,
             hf_ai_picked_file: None,
+            hf_ai_queries: Vec::new(),
             hf_ai_scroll: 0,
+            compare_list: Vec::new(),
         }
     }
 }
 
 impl ModelsState {
+    pub fn sort_hf_repos(&mut self) {
+        sort_hf_repos_by(&mut self.hf_repos, self.hf_query.value(), self.hf_sort);
+    }
+
     pub fn filtered_catalog_indices(&self) -> Vec<usize> {
         let q = self.catalog_filter.value().trim().to_lowercase();
         CATALOG
@@ -188,7 +335,7 @@ fn render_installed(f: &mut Frame, area: Rect, state: &ModelsState) {
         return;
     }
 
-    let header = Row::new(["ID", "FILE", "VISION", "CTX", "FLAGS"])
+    let header = Row::new(["ID", "FILE", "GiB", "VISION", "CTX", "FLAGS"])
         .style(Style::default().fg(MUTED).add_modifier(Modifier::BOLD));
 
     let rows: Vec<Row> = state
@@ -208,9 +355,15 @@ fn render_installed(f: &mut Frame, area: Rect, state: &ModelsState) {
                 m.ctx_size.to_string()
             };
             let flags = if m.is_default { "★ default" } else { "" };
+            let size_s = if m.size_bytes > 0 {
+                fmt_gib(m.size_bytes)
+            } else {
+                "-".to_string()
+            };
             Row::new([
                 m.id.clone(),
                 m.file.clone(),
+                size_s,
                 vis.to_string(),
                 ctx,
                 flags.to_string(),
@@ -220,16 +373,18 @@ fn render_installed(f: &mut Frame, area: Rect, state: &ModelsState) {
 
     let widths = if area.width >= 100 {
         vec![
-            Constraint::Percentage(32),
-            Constraint::Percentage(34),
-            Constraint::Length(9),
-            Constraint::Length(9),
-            Constraint::Length(12),
+            Constraint::Percentage(28),
+            Constraint::Percentage(31),
+            Constraint::Length(10),
+            Constraint::Length(8),
+            Constraint::Length(8),
+            Constraint::Length(11),
         ]
     } else {
         vec![
-            Constraint::Percentage(40),
-            Constraint::Percentage(26),
+            Constraint::Percentage(34),
+            Constraint::Percentage(24),
+            Constraint::Length(10),
             Constraint::Length(7),
             Constraint::Length(7),
             Constraint::Length(10),
@@ -263,17 +418,21 @@ fn render_catalog(f: &mut Frame, area: Rect, state: &ModelsState) {
         format!("  RAM free: {} GB", state.avail_ram_gb),
         Style::default().fg(MUTED),
     );
-    let filter_line = Line::from(vec![
-        Span::styled(" / ", Style::default().fg(if state.filtering { ACCENT } else { MUTED })),
-        Span::raw(state.catalog_filter.value()),
-        if state.filtering {
-            Span::styled("▏", Style::default().fg(ACCENT))
-        } else {
-            Span::raw("")
-        },
-        vis_badge,
-        ram_badge,
-    ]);
+    let mut filter_spans = vec![Span::styled(
+        " / ",
+        Style::default().fg(if state.filtering { ACCENT } else { MUTED }),
+    )];
+    if state.filtering {
+        let (before, after) = state.catalog_filter.split_at_cursor();
+        filter_spans.push(Span::raw(before));
+        filter_spans.push(Span::styled("▏", Style::default().fg(ACCENT)));
+        filter_spans.push(Span::raw(after));
+    } else {
+        filter_spans.push(Span::raw(state.catalog_filter.value()));
+    }
+    filter_spans.push(vis_badge);
+    filter_spans.push(ram_badge);
+    let filter_line = Line::from(filter_spans);
     f.render_widget(
         Paragraph::new(filter_line).block(
             Block::default()
@@ -283,9 +442,16 @@ fn render_catalog(f: &mut Frame, area: Rect, state: &ModelsState) {
         ),
         chunks[0],
     );
+    if state.filtering {
+        let (before, _) = state.catalog_filter.split_at_cursor();
+        let before_w = before.chars().map(crate::tui::text::char_width).sum::<usize>() as u16;
+        let cx = (chunks[0].x + 1 + 3 + before_w).min(chunks[0].x + chunks[0].width.saturating_sub(2));
+        let cy = chunks[0].y + 1;
+        f.set_cursor_position((cx, cy));
+    }
 
     let indices = state.filtered_catalog_indices();
-    let header = Row::new(["NAME", "GB", "RAM", "VIS", "DESCRIPTION"])
+    let header = Row::new(["NAME", "GiB", "RAM", "VIS", "DESCRIPTION"])
         .style(Style::default().fg(MUTED).add_modifier(Modifier::BOLD));
 
     let desc_w = chunks[1].width.saturating_sub(42) as usize;
@@ -459,22 +625,26 @@ fn render_huggingface(f: &mut Frame, area: Rect, state: &ModelsState, spinner: c
     } else if let Some(err) = &state.hf_error {
         format!("  {err}")
     } else {
-        "  Enter: search · r: AI advise · t: AI on/off · m: model · Space: focus · Enter/a: get".to_string()
+        "  Enter: search · s: sort · r: advise · t: AI · m: model · Space: focus".to_string()
     };
-    let search_line = Line::from(vec![
-        Span::styled(" / ", Style::default().fg(if state.filtering { ACCENT } else { MUTED })),
-        Span::raw(state.hf_query.value()),
-        if state.filtering {
-            Span::styled("▏", Style::default().fg(ACCENT))
-        } else {
-            Span::raw("")
-        },
-        ai_badge,
-        Span::styled(
-            search_status,
-            Style::default().fg(if state.hf_error.is_some() { ERR } else { MUTED }),
-        ),
-    ]);
+    let mut search_spans = vec![Span::styled(
+        " / ",
+        Style::default().fg(if state.filtering { ACCENT } else { MUTED }),
+    )];
+    if state.filtering {
+        let (before, after) = state.hf_query.split_at_cursor();
+        search_spans.push(Span::raw(before));
+        search_spans.push(Span::styled("▏", Style::default().fg(ACCENT)));
+        search_spans.push(Span::raw(after));
+    } else {
+        search_spans.push(Span::raw(state.hf_query.value()));
+    }
+    search_spans.push(ai_badge);
+    search_spans.push(Span::styled(
+        search_status,
+        Style::default().fg(if state.hf_error.is_some() { ERR } else { MUTED }),
+    ));
+    let search_line = Line::from(search_spans);
     f.render_widget(
         Paragraph::new(search_line).block(
             Block::default()
@@ -484,6 +654,13 @@ fn render_huggingface(f: &mut Frame, area: Rect, state: &ModelsState, spinner: c
         ),
         chunks[0],
     );
+    if state.filtering {
+        let (before, _) = state.hf_query.split_at_cursor();
+        let before_w = before.chars().map(crate::tui::text::char_width).sum::<usize>() as u16;
+        let cx = (chunks[0].x + 1 + 3 + before_w).min(chunks[0].x + chunks[0].width.saturating_sub(2));
+        let cy = chunks[0].y + 1;
+        f.set_cursor_position((cx, cy));
+    }
 
     let vsplit = Layout::default()
         .direction(Direction::Vertical)
@@ -516,9 +693,10 @@ fn render_huggingface(f: &mut Frame, area: Rect, state: &ModelsState, spinner: c
             cols[0],
         );
     } else {
-        let header = Row::new(["REPO", "DL", "VIS"])
+        let header = Row::new(["REPO", "KW", "DL", "VIS"])
             .style(Style::default().fg(MUTED).add_modifier(Modifier::BOLD));
-        let repo_w = cols[0].width.saturating_sub(18) as usize;
+        let tokens = extract_search_tokens(state.hf_query.value());
+        let repo_w = cols[0].width.saturating_sub(24) as usize;
         let rows: Vec<Row> = state
             .hf_repos
             .iter()
@@ -530,14 +708,23 @@ fn render_huggingface(f: &mut Frame, area: Rect, state: &ModelsState, spinner: c
                 } else {
                     r.downloads.to_string()
                 };
-                let is_pick = state.hf_ai_picked_repo.as_deref() == Some(r.id.as_str());
-                let label = if is_pick {
-                    format!("★ {}", r.id)
+                let kw_s = if tokens.is_empty() {
+                    "-".to_string()
                 } else {
-                    r.id.clone()
+                    let cnt = repo_keyword_match_count(&r.id, &tokens);
+                    format!("{cnt}/{}", tokens.len())
+                };
+                let is_pick = state.hf_ai_picked_repo.as_deref() == Some(r.id.as_str());
+                let is_cmp = state.compare_list.iter().any(|c| c.key == r.id);
+                let label = match (is_cmp, is_pick) {
+                    (true, true) => format!("✓★ {}", r.id),
+                    (true, false) => format!("✓ {}", r.id),
+                    (false, true) => format!("★ {}", r.id),
+                    (false, false) => r.id.clone(),
                 };
                 let row = Row::new([
                     truncate_display(&label, repo_w.max(12)),
+                    kw_s,
                     dl,
                     if r.has_vision_tag { "vis" } else { "-" }.to_string(),
                 ]);
@@ -550,12 +737,20 @@ fn render_huggingface(f: &mut Frame, area: Rect, state: &ModelsState, spinner: c
             .collect();
         let table = Table::new(
             rows,
-            [Constraint::Min(12), Constraint::Length(7), Constraint::Length(4)],
+            [
+                Constraint::Min(12),
+                Constraint::Length(5),
+                Constraint::Length(7),
+                Constraint::Length(4),
+            ],
         )
         .header(header)
         .block(
             Block::default()
-                .title(" Repositories (Enter: load files) ")
+                .title(format!(
+                    " Repositories (Sort: {} · s: toggle · Enter: files) ",
+                    state.hf_sort.label()
+                ))
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(repo_border)),
         )
@@ -583,10 +778,14 @@ fn render_huggingface(f: &mut Frame, area: Rect, state: &ModelsState, spinner: c
         }
         Some(files) => {
             let vis_note = match &files.best_mmproj {
-                Some(m) => format!(" · Auto-vision: {}", m.path.rsplit('/').next().unwrap_or(&m.path)),
+                Some(m) => format!(
+                    " · Auto-vision: {} (+{})",
+                    m.path.rsplit('/').next().unwrap_or(&m.path),
+                    fmt_gib(m.size_bytes)
+                ),
                 None => String::new(),
             };
-            let file_title = format!(" GGUF Files{} ", truncate_display(&vis_note, 38));
+            let file_title = format!(" GGUF Files{} ", truncate_display(&vis_note, 48));
             if files.ggufs.is_empty() {
                 f.render_widget(
                     Paragraph::new(" No .gguf files found in this repo.")
@@ -600,9 +799,9 @@ fn render_huggingface(f: &mut Frame, area: Rect, state: &ModelsState, spinner: c
                     cols[1],
                 );
             } else {
-                let header = Row::new(["FILE", "SIZE"])
+                let header = Row::new(["FILE", "GiB"])
                     .style(Style::default().fg(MUTED).add_modifier(Modifier::BOLD));
-                let file_w = cols[1].width.saturating_sub(14) as usize;
+                let file_w = cols[1].width.saturating_sub(16) as usize;
                 let rows: Vec<Row> = files
                     .ggufs
                     .iter()
@@ -610,14 +809,17 @@ fn render_huggingface(f: &mut Frame, area: Rect, state: &ModelsState, spinner: c
                         let base = f_item.path.rsplit('/').next().unwrap_or(&f_item.path);
                         let is_pick =
                             state.hf_ai_picked_file.as_deref() == Some(f_item.path.as_str());
-                        let label = if is_pick {
-                            format!("★ {base}")
-                        } else {
-                            base.to_string()
+                        let cmp_key = format!("{}/{}", files.repo_id, f_item.path);
+                        let is_cmp = state.compare_list.iter().any(|c| c.key == cmp_key);
+                        let label = match (is_cmp, is_pick) {
+                            (true, true) => format!("✓★ {base}"),
+                            (true, false) => format!("✓ {base}"),
+                            (false, true) => format!("★ {base}"),
+                            (false, false) => base.to_string(),
                         };
                         let row = Row::new([
                             truncate_display(&label, file_w.max(12)),
-                            fmt_gb(f_item.size_bytes),
+                            fmt_gib(f_item.size_bytes),
                         ]);
                         if is_pick {
                             row.style(Style::default().fg(OK))
@@ -626,7 +828,7 @@ fn render_huggingface(f: &mut Frame, area: Rect, state: &ModelsState, spinner: c
                         }
                     })
                     .collect();
-                let table = Table::new(rows, [Constraint::Min(12), Constraint::Length(8)])
+                let table = Table::new(rows, [Constraint::Min(12), Constraint::Length(11)])
                     .header(header)
                     .block(
                         Block::default()
@@ -647,11 +849,16 @@ fn render_huggingface(f: &mut Frame, area: Rect, state: &ModelsState, spinner: c
 }
 
 fn render_hf_advisor(f: &mut Frame, area: Rect, state: &ModelsState, spinner: char) {
-    let model_label = state.hf_ai_model.as_deref().unwrap_or("auto");
+    let model_label = state.hf_ai_model.as_deref().unwrap_or("default");
+    let cmp_note = if state.compare_list.is_empty() {
+        String::new()
+    } else {
+        format!(" · {} selected", state.compare_list.len())
+    };
     let title = if state.hf_ai_running {
         format!(" {spinner} AI Advisor (llama-swap · {model_label}) — X/Esc cancel ")
     } else {
-        format!(" AI Advisor (llama-swap · {model_label} · r: advise · m: model · J/K: scroll) ")
+        format!(" AI Advisor ({model_label}{cmp_note} · x:select c:copy C:compare r:advise m:model J/K:scroll) ")
     };
     let border_col = if state.hf_ai_running {
         ACCENT
@@ -666,17 +873,40 @@ fn render_hf_advisor(f: &mut Frame, area: Rect, state: &ModelsState, spinner: ch
         .border_style(Style::default().fg(border_col));
 
     let cleaned = clean_recommendation_text(&state.hf_ai_answer);
+    let mut header_lines = Vec::new();
+    if let Some((kw_line, all_matched)) =
+        hf_keyword_match_summary(state.hf_query.value(), &state.hf_repos)
+    {
+        let prefix = if all_matched { "✓" } else { "⚠" };
+        header_lines.push(format!("{prefix} {kw_line}"));
+    }
+    if !state.hf_ai_queries.is_empty() {
+        header_lines.push(format!("Searched HF: {}", state.hf_ai_queries.join(" · ")));
+    }
+    if let Some(ref repo) = state.hf_ai_picked_repo {
+        header_lines.push(format!("★ Picked repo: {repo}"));
+    }
+    if let Some(ref file) = state.hf_ai_picked_file {
+        let base = file.rsplit('/').next().unwrap_or(file.as_str());
+        header_lines.push(format!("★ Picked file: {base}"));
+    }
+    let header_prefix = if header_lines.is_empty() {
+        String::new()
+    } else {
+        format!("{}\n\n", header_lines.join("  |  "))
+    };
+
     let (body, style) = if !cleaned.is_empty() {
-        (cleaned, Style::default().fg(FG))
+        (format!("{header_prefix}{cleaned}"), Style::default().fg(FG))
     } else if state.hf_ai_running {
         let st = if state.hf_ai_status.is_empty() {
             "Thinking...".to_string()
         } else {
             state.hf_ai_status.clone()
         };
-        (format!(" {spinner} {st}"), Style::default().fg(ACCENT))
+        (format!("{header_prefix} {spinner} {st}"), Style::default().fg(ACCENT))
     } else if let Some(ref err) = state.hf_ai_error {
-        (format!(" {err}"), Style::default().fg(WARN))
+        (format!("{header_prefix} {err}"), Style::default().fg(WARN))
     } else {
         (
             " Search for a model or describe what you need (e.g. 'best 7b coding model') — your local LLM on llama-swap will help search and recommend the best repo & GGUF quant."
@@ -743,5 +973,83 @@ fn render_job_strip(f: &mut Frame, area: Rect, state: &ModelsState, spinner: cha
             Paragraph::new(format!(" {}", state.job_status)).block(block),
             area,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_sort_hf_repos_relevance_and_downloads() {
+        let mut repos = vec![
+            HfRepo {
+                id: "org/Qwen2.5-7B-GGUF".into(),
+                downloads: 500_000,
+                has_vision_tag: false,
+            },
+            HfRepo {
+                id: "tcm/chinese-medicine-7b-gguf".into(),
+                downloads: 250,
+                has_vision_tag: false,
+            },
+            HfRepo {
+                id: "user/chinese-chat-gguf".into(),
+                downloads: 1_000,
+                has_vision_tag: false,
+            },
+        ];
+
+        sort_hf_repos_by(&mut repos, "chinese medicine", HfSortMode::Relevance);
+        assert_eq!(repos[0].id, "tcm/chinese-medicine-7b-gguf");
+        assert_eq!(repos[1].id, "user/chinese-chat-gguf");
+        assert_eq!(repos[2].id, "org/Qwen2.5-7B-GGUF");
+
+        sort_hf_repos_by(&mut repos, "chinese medicine", HfSortMode::Downloads);
+        assert_eq!(repos[0].id, "org/Qwen2.5-7B-GGUF");
+        assert_eq!(repos[1].id, "user/chinese-chat-gguf");
+        assert_eq!(repos[2].id, "tcm/chinese-medicine-7b-gguf");
+    }
+
+    #[test]
+    fn test_hf_keyword_match_summary_reports_both_or_partial() {
+        let partial = vec![HfRepo {
+            id: "user/chinese-chat-gguf".into(),
+            downloads: 100,
+            has_vision_tag: false,
+        }];
+        let (s1, ok1) = hf_keyword_match_summary("chinese medicine", &partial).unwrap();
+        assert!(!ok1);
+        assert!(s1.contains("\"chinese\" (1)"));
+        assert!(s1.contains("\"medicine\" (0)"));
+        assert!(s1.contains("no single repo matched all keywords"));
+
+        let both = vec![HfRepo {
+            id: "tcm/chinese-medicine-7b-gguf".into(),
+            downloads: 100,
+            has_vision_tag: false,
+        }];
+        let (s2, ok2) = hf_keyword_match_summary("chinese medicine", &both).unwrap();
+        assert!(ok2);
+        assert!(s2.contains("all 2 keywords matched in 1 repo(s)"));
+    }
+
+    #[test]
+    fn test_fmt_gib_and_compare_candidate_format() {
+        assert_eq!(fmt_gib(2_147_483_648), "2.00 GiB");
+        assert_eq!(fmt_gib(52_428_800), "50 MiB");
+
+        let c = CompareCandidate {
+            key: "unsloth/Qwen3.5-4B-GGUF/Qwen3.5-4B-Q4_K_M.gguf".into(),
+            repo_id: "unsloth/Qwen3.5-4B-GGUF".into(),
+            file_name: Some("Qwen3.5-4B-Q4_K_M.gguf".into()),
+            size_bytes: Some(2_684_354_560), // 2.50 GiB
+            mmproj_bytes: Some(536_870_912), // 0.50 GiB
+            url: "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/blob/main/Qwen3.5-4B-Q4_K_M.gguf"
+                .into(),
+        };
+        let line = c.format_line();
+        assert!(line.contains("2.50 GiB"));
+        assert!(line.contains("0.50 GiB vision = 3.00 GiB total"));
     }
 }

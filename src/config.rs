@@ -151,6 +151,114 @@ impl AppConfig {
         }
     }
 
+    pub fn settings_path(&self) -> PathBuf {
+        self.llm_home.join("settings.json")
+    }
+
+    /// Browser command configured in `~/llm/settings.json`, defaulting to Flatpak Firefox.
+    pub fn browser_cmd(&self) -> String {
+        if let Ok(raw) = fs::read_to_string(self.settings_path()) {
+            if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+                if let Some(b) = v.get("browser").and_then(|x| x.as_str()) {
+                    let t = b.trim();
+                    if !t.is_empty() {
+                        return t.to_string();
+                    }
+                }
+            }
+        }
+        "flatpak run org.mozilla.firefox".to_string()
+    }
+
+    /// Persist browser command to `~/llm/settings.json`.
+    pub fn set_browser_cmd(&self, cmd: &str) -> Result<()> {
+        fs::create_dir_all(&self.llm_home)?;
+        let path = self.settings_path();
+        let mut obj = fs::read_to_string(&path)
+            .ok()
+            .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
+            .and_then(|v| v.as_object().cloned())
+            .unwrap_or_default();
+        let trimmed = cmd.trim();
+        let val = if trimmed.is_empty() {
+            "flatpak run org.mozilla.firefox"
+        } else {
+            trimmed
+        };
+        obj.insert("browser".into(), serde_json::Value::String(val.to_string()));
+        let json = serde_json::to_string_pretty(&serde_json::Value::Object(obj))?;
+        fs::write(&path, format!("{json}\n"))?;
+        Ok(())
+    }
+
+    /// Parse a browser command string into `(program, args)`, respecting single and double quotes.
+    pub fn parse_browser_cmd(cmd: &str) -> (String, Vec<String>) {
+        let mut tokens = Vec::new();
+        let mut cur = String::new();
+        let mut quote: Option<char> = None;
+        for ch in cmd.trim().chars() {
+            match quote {
+                Some(q) if ch == q => quote = None,
+                Some(_) => cur.push(ch),
+                None if ch == '\'' || ch == '"' => quote = Some(ch),
+                None if ch.is_whitespace() => {
+                    if !cur.is_empty() {
+                        tokens.push(std::mem::take(&mut cur));
+                    }
+                }
+                None => cur.push(ch),
+            }
+        }
+        if !cur.is_empty() {
+            tokens.push(cur);
+        }
+        if tokens.is_empty() {
+            return ("xdg-open".to_string(), Vec::new());
+        }
+        let prog = tokens.remove(0);
+        (prog, tokens)
+    }
+
+    /// Build `(program, args)` for opening `target` with `cmd`.
+    /// For `flatpak` opening a local file, inserts `--file-forwarding` right after `run`
+    /// (before the application ID) and wraps `target` in `@@ ... @@`.
+    pub fn build_browser_args(cmd: &str, target: &str) -> (String, Vec<String>) {
+        let (prog, mut args) = Self::parse_browser_cmd(cmd);
+        let is_local_file = !target.starts_with("http://")
+            && !target.starts_with("https://")
+            && Path::new(target).exists();
+        let is_flatpak =
+            Path::new(&prog).file_name().and_then(|s| s.to_str()) == Some("flatpak");
+        if is_flatpak && is_local_file {
+            if !args.iter().any(|a| a == "--file-forwarding") {
+                if let Some(run_idx) = args.iter().position(|a| a == "run") {
+                    args.insert(run_idx + 1, "--file-forwarding".to_string());
+                } else {
+                    args.insert(0, "--file-forwarding".to_string());
+                }
+            }
+            args.push("@@".to_string());
+            args.push(target.to_string());
+            args.push("@@".to_string());
+        } else {
+            args.push(target.to_string());
+        }
+        (prog, args)
+    }
+
+    /// Open a URL or file using the configured browser command (e.g. `flatpak run org.mozilla.firefox`).
+    /// Detaches stdin/stdout/stderr so browser output never corrupts the TUI.
+    pub fn open_in_browser(&self, target: &str) -> std::io::Result<std::process::Child> {
+        let cmd = self.browser_cmd();
+        let (prog, args) = Self::build_browser_args(&cmd, target);
+        let mut c = std::process::Command::new(&prog);
+        c.args(&args);
+        c.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+    }
+
     pub fn models_txt_path(&self) -> PathBuf {
         self.llm_home.join("models.txt")
     }
@@ -682,6 +790,7 @@ pub fn cmd_default(cfg: &AppConfig, name: &str) -> Result<()> {
 pub struct InstalledModelRow {
     pub id: String,
     pub file: String,
+    pub size_bytes: u64,
     pub has_vision: bool,
     pub is_default: bool,
     pub ctx_size: u64,
@@ -707,12 +816,16 @@ pub fn list_installed_models_detailed(cfg: &AppConfig, rescan: bool) -> Result<V
         } else {
             None
         };
+        let size_bytes = fs::metadata(cfg.models_dir.join(&file))
+            .map(|m| m.len())
+            .unwrap_or(0);
         rows.push(InstalledModelRow {
             is_default: id == def,
             ctx_size: custom_ctx.unwrap_or(16384),
             is_custom_ctx: custom_ctx.is_some(),
             id,
             file,
+            size_bytes,
             has_vision,
             catalog_mmproj,
         });
@@ -763,5 +876,83 @@ mod tests {
     #[test]
     fn test_yaml_quote() {
         assert_eq!(yaml_quote("a\"b\\c"), "\"a\\\"b\\\\c\"");
+    }
+
+    #[test]
+    fn test_build_browser_args_flatpak_file_forwarding_order() {
+        let tmp = std::env::temp_dir().join(format!("llm_browser_test_{}.jpg", std::process::id()));
+        std::fs::write(&tmp, b"jpg").unwrap();
+        let path_str = tmp.to_string_lossy().to_string();
+
+        let (prog, args) =
+            AppConfig::build_browser_args("flatpak run org.mozilla.firefox", &path_str);
+        assert_eq!(prog, "flatpak");
+        assert_eq!(
+            args,
+            vec![
+                "run",
+                "--file-forwarding",
+                "org.mozilla.firefox",
+                "@@",
+                path_str.as_str(),
+                "@@"
+            ]
+        );
+
+        let (prog2, args2) = AppConfig::build_browser_args(
+            "/usr/bin/flatpak --user run --branch=stable org.mozilla.firefox",
+            &path_str,
+        );
+        assert_eq!(prog2, "/usr/bin/flatpak");
+        assert_eq!(
+            args2,
+            vec![
+                "--user",
+                "run",
+                "--file-forwarding",
+                "--branch=stable",
+                "org.mozilla.firefox",
+                "@@",
+                path_str.as_str(),
+                "@@"
+            ]
+        );
+
+        let (prog3, args3) = AppConfig::build_browser_args(
+            "flatpak run --file-forwarding org.mozilla.firefox",
+            &path_str,
+        );
+        assert_eq!(prog3, "flatpak");
+        assert_eq!(
+            args3,
+            vec![
+                "run",
+                "--file-forwarding",
+                "org.mozilla.firefox",
+                "@@",
+                path_str.as_str(),
+                "@@"
+            ]
+        );
+
+        let (prog4, args4) = AppConfig::build_browser_args(
+            "flatpak run org.mozilla.firefox",
+            "https://jp.mercari.com/item/m123",
+        );
+        assert_eq!(prog4, "flatpak");
+        assert_eq!(
+            args4,
+            vec![
+                "run",
+                "org.mozilla.firefox",
+                "https://jp.mercari.com/item/m123"
+            ]
+        );
+
+        let (prog5, args5) = AppConfig::build_browser_args("xdg-open", &path_str);
+        assert_eq!(prog5, "xdg-open");
+        assert_eq!(args5, vec![path_str.as_str()]);
+
+        let _ = std::fs::remove_file(&tmp);
     }
 }

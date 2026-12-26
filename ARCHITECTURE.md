@@ -71,12 +71,15 @@ src/
 ├── github.rs          Publishing the public key to a gist: OAuth device flow or `gh`
 │                      (tests in github/tests.rs)
 ├── hf.rs              Hugging Face OAuth (RFC 7591 dynamic registration, PKCE, Device Flow, refresh renewal)
+├── hf_advisor.rs      Local-LLM Hugging Face GGUF search planner (preserving user keywords) & repo/quant advisor
+├── doctor.rs          `@doctor` chat router consulting installed Ayurveda / Chinese medicine models
+├── mercari.rs         `@mercari` chat & Agent integration: `mercari-mcp` stdio client, web-search model discovery fallback, parallel photo fetch/refetch
 ├── identity.rs        The agent's signing key, public key file and HTTP Message Signatures
 │                      (tests in identity/tests.rs)
 └── tui/
-    ├── mod.rs         TerminalGuard, panic hook, InputReader thread, tokio::select! loop,
+    ├── mod.rs         TerminalGuard, panic hook, InputReader thread (keys + mouse), tokio::select! loop,
     │                  interactive suspend/resume for sudo modprobe
-    ├── app.rs         App state, Tab/InputMode/Modal enums, key gating, managed server
+    ├── app.rs         App state, Tab/InputMode/Modal enums, key & mouse gating, managed server
     │                  child lifecycle, async task orchestration & unit tests
     ├── event.rs       AppEvent enum bridging terminal input, timers & async streams
     ├── text.rs        Unicode/CJK display width, wrapping, truncation, TextInput & tests
@@ -84,8 +87,8 @@ src/
     └── tabs/
         ├── mod.rs
         ├── dashboard.rs     Tab 1: status, warnings, resource gauges, loaded models, logs
-        ├── models.rs        Tab 2: Installed / Catalog / Cleanup sub-views + job strip
-        ├── chat.rs          Tab 3: streaming transcript, collapsible reasoning, composer
+        ├── models.rs        Tab 2: Installed / Catalog / HuggingFace (+ AI Advisor) / Cleanup sub-views + job strip
+        ├── chat.rs          Tab 3: streaming transcript, collapsible details/reasoning (`R`), multi-session (`n`/`[`/`]`/`H`), Mercari overview, clickable URL hitboxes, composer
         ├── logs.rs          Tab 4: Watch / Errors / History-Show split pane
         ├── analyze_ocr.rs   Tab 5: Analyze & OCR forms + live streaming output viewers
         ├── bench_eval.rs    Tab 6: Bench results + Eval config/progress/tables/step bar

@@ -3,6 +3,7 @@ mod analyze;
 mod api;
 mod chat;
 mod config;
+mod doctor;
 mod eval;
 mod explain;
 mod github;
