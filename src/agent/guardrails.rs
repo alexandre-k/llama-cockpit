@@ -27,11 +27,11 @@ impl Default for Guardrails {
     fn default() -> Self {
         Self {
             auto_pay_402: false,
-            auto_tip: false,
+            auto_tip: true,
             max_sats_per_request: DEFAULT_MAX_SATS_PER_REQUEST,
             max_sats_per_session: DEFAULT_MAX_SATS_PER_SESSION,
             max_sats_per_day: DEFAULT_MAX_SATS_PER_DAY,
-            allowed_mints: Vec::new(),
+            allowed_mints: vec![crate::agent::wallet::DEFAULT_CASHU_MINT.to_string()],
             allowed_hosts: Vec::new(),
         }
     }
@@ -39,18 +39,22 @@ impl Default for Guardrails {
 
 impl Guardrails {
     /// Load guardrails from environment variables, defaulting `allowed_hosts` to `site`'s host when unset.
+    #[allow(dead_code)]
     pub fn load(site: &str) -> Self {
-        let env_bool = |k: &str| {
+        let mut g = Self::default();
+        g.apply_env(site);
+        g
+    }
+
+    /// Apply environment variable overrides on top of existing guardrails, defaulting `allowed_hosts` to `site`'s host when empty.
+    pub fn apply_env(&mut self, site: &str) {
+        let env_bool = |k: &str| -> Option<bool> {
             std::env::var(k)
                 .ok()
                 .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
-                .unwrap_or(false)
         };
-        let env_u64 = |k: &str, default: u64| {
-            std::env::var(k)
-                .ok()
-                .and_then(|v| v.trim().parse::<u64>().ok())
-                .unwrap_or(default)
+        let env_u64 = |k: &str| -> Option<u64> {
+            std::env::var(k).ok().and_then(|v| v.trim().parse::<u64>().ok())
         };
         let env_csv = |k: &str| -> Option<Vec<String>> {
             std::env::var(k).ok().map(|v| {
@@ -61,27 +65,30 @@ impl Guardrails {
             })
         };
 
-        let allowed_mints = env_csv("LLM_ALLOWED_MINTS")
-            .unwrap_or_default()
-            .into_iter()
-            .map(|m| normalize_mint(&m))
-            .collect();
-
-        let allowed_hosts = match env_csv("LLM_ALLOWED_HOSTS") {
-            Some(hosts) => hosts.into_iter().map(|h| h.to_ascii_lowercase()).collect(),
-            None => host_of(site)
+        if let Some(v) = env_bool("LLM_AUTO_PAY_402") {
+            self.auto_pay_402 = v;
+        }
+        if let Some(v) = env_bool("LLM_AUTO_TIP") {
+            self.auto_tip = v;
+        }
+        if let Some(v) = env_u64("LLM_MAX_SATS_PER_REQUEST") {
+            self.max_sats_per_request = v;
+        }
+        if let Some(v) = env_u64("LLM_MAX_SATS_PER_SESSION") {
+            self.max_sats_per_session = v;
+        }
+        if let Some(v) = env_u64("LLM_MAX_SATS_PER_DAY") {
+            self.max_sats_per_day = v;
+        }
+        if let Some(mints) = env_csv("LLM_ALLOWED_MINTS") {
+            self.allowed_mints = mints.into_iter().map(|m| normalize_mint(&m)).collect();
+        }
+        if let Some(hosts) = env_csv("LLM_ALLOWED_HOSTS") {
+            self.allowed_hosts = hosts.into_iter().map(|h| h.to_ascii_lowercase()).collect();
+        } else if self.allowed_hosts.is_empty() {
+            self.allowed_hosts = host_of(site)
                 .map(|h| vec![h.to_ascii_lowercase()])
-                .unwrap_or_default(),
-        };
-
-        Self {
-            auto_pay_402: env_bool("LLM_AUTO_PAY_402"),
-            auto_tip: env_bool("LLM_AUTO_TIP"),
-            max_sats_per_request: env_u64("LLM_MAX_SATS_PER_REQUEST", DEFAULT_MAX_SATS_PER_REQUEST),
-            max_sats_per_session: env_u64("LLM_MAX_SATS_PER_SESSION", DEFAULT_MAX_SATS_PER_SESSION),
-            max_sats_per_day: env_u64("LLM_MAX_SATS_PER_DAY", DEFAULT_MAX_SATS_PER_DAY),
-            allowed_mints,
-            allowed_hosts,
+                .unwrap_or_default();
         }
     }
 
@@ -264,6 +271,20 @@ impl SpendTracker {
                 let _ = writeln!(f, "{line}");
             }
         }
+    }
+
+    /// Read up to `limit` most recent entries from `$LLM_HOME/agent-payments.jsonl` (newest first).
+    pub fn recent_audit(&self, limit: usize) -> Vec<AuditEntry> {
+        let Ok(raw) = std::fs::read_to_string(&self.audit_path) else {
+            return Vec::new();
+        };
+        let mut entries: Vec<AuditEntry> = raw
+            .lines()
+            .filter_map(|l| serde_json::from_str::<AuditEntry>(l.trim()).ok())
+            .collect();
+        entries.reverse();
+        entries.truncate(limit);
+        entries
     }
 }
 

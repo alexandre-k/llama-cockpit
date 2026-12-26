@@ -1,4 +1,4 @@
-use crate::agent::guardrails::SpendTracker;
+use crate::agent::guardrails::{AuditEntry, SpendTracker};
 use crate::agent::metrics::AgentMetrics;
 use crate::agent::{self, Ask, AutoDecision, Client, NewsItem, Order, Proof, Reply, Settings, Tool};
 use crate::identity::{self, IdentityStatus, Signing};
@@ -18,6 +18,7 @@ use std::sync::Arc;
 pub enum AgentView {
     Tools,
     News,
+    Payments,
 }
 
 /// The text being edited.
@@ -27,6 +28,7 @@ pub enum AgentField {
     Args,
     Preimage,
     Address,
+    DiscoverSite,
 }
 
 pub struct AgentState {
@@ -64,6 +66,10 @@ pub struct AgentState {
     pub news_selected: usize,
     pub news_article: Option<String>,
     pub news_scroll: usize,
+    pub discover_site: TextInput,
+    pub discover_max: usize,
+    pub payment_log: Vec<AuditEntry>,
+    pub payment_scroll: usize,
 }
 
 impl Default for AgentState {
@@ -80,16 +86,25 @@ impl Default for AgentState {
                     cashu_balance_command: None,
                     guardrails: agent::guardrails::Guardrails::default(),
                     metrics_addr: None,
+                    discover_site: agent::discover::DEFAULT_DISCOVER_SITE.into(),
+                    discover_max: agent::discover::DEFAULT_DISCOVER_MAX,
+                    llm_home: dirs::home_dir().unwrap_or_default().join("llm"),
                 },
                 Some(e.to_string()),
             ),
         };
         let home = dirs::home_dir().unwrap_or_default().join("llm");
+        let tracker = SpendTracker::load(&home);
+        let payment_log = tracker.recent_audit(100);
         Self {
             site: TextInput::new(set.site.clone()),
             args: TextInput::new("{}"),
             preimage: TextInput::default(),
             address: TextInput::default(),
+            discover_site: TextInput::new(set.discover_site.clone()),
+            discover_max: set.discover_max,
+            payment_log,
+            payment_scroll: 0,
             signing: Signing::from_env(),
             field: AgentField::Args,
             network: set.network,
@@ -106,7 +121,7 @@ impl Default for AgentState {
             show_qr: false,
             scroll: 0,
             settings: set,
-            tracker: SpendTracker::load(&home),
+            tracker,
             balance_sats: None,
             last_decision: None,
             metrics: None,
@@ -123,10 +138,13 @@ impl Default for AgentState {
 impl AgentState {
     pub fn apply_settings(&mut self, set: Settings, llm_home: &Path) {
         self.site.set_value(set.site.clone());
+        self.discover_site.set_value(set.discover_site.clone());
+        self.discover_max = set.discover_max;
         self.network = set.network;
         self.wallet = set.wallet.clone();
         self.settings = set;
         self.tracker = SpendTracker::load(llm_home);
+        self.payment_log = self.tracker.recent_audit(100);
         let cfg = crate::config::AppConfig::load().ok();
         if let Some(c) = cfg {
             self.identity_status = identity::status(&c);
@@ -150,6 +168,7 @@ impl AgentState {
             AgentField::Args => &mut self.args,
             AgentField::Preimage => &mut self.preimage,
             AgentField::Address => &mut self.address,
+            AgentField::DiscoverSite => &mut self.discover_site,
         }
     }
 
@@ -188,6 +207,10 @@ pub fn render(f: &mut Frame, area: Rect, state: &AgentState, editing: bool, spin
         render_news(f, Rect::new(rows[2].x, rows[2].y, rows[2].width, rows[2].height + rows[3].height), state);
         return;
     }
+    if state.view == AgentView::Payments {
+        render_payments(f, Rect::new(rows[2].x, rows[2].y, rows[2].width, rows[2].height + rows[3].height), state);
+        return;
+    }
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(45), Constraint::Percentage(55)])
@@ -208,7 +231,12 @@ fn render_view_bar(f: &mut Frame, area: Rect, state: &AgentState) {
     let line = Line::from(vec![
         item("Tools", state.view == AgentView::Tools),
         item("News Reader (auto-tip)", state.view == AgentView::News),
-        Span::styled("  w: switch view", Style::default().fg(MUTED)),
+        item("Payment Log", state.view == AgentView::Payments),
+        Span::styled("  w: view · L: log  ·  ", Style::default().fg(MUTED)),
+        Span::styled(
+            format!("d: discover {} (max {})  ·  D: site  ·  [/]: max", truncate_display(state.discover_site.value(), 20), state.discover_max),
+            Style::default().fg(MUTED),
+        ),
     ]);
     f.render_widget(Paragraph::new(line), area);
 }
@@ -274,6 +302,44 @@ fn render_news(f: &mut Frame, area: Rect, state: &AgentState) {
         lines.push(Line::from(Span::styled(l, Style::default().fg(FG))));
     }
     let top = state.news_scroll.min(lines.len().saturating_sub(inner.height as usize));
+    let view: Vec<Line> = lines.into_iter().skip(top).take(inner.height as usize).collect();
+    f.render_widget(Paragraph::new(view), inner);
+}
+
+fn render_payments(f: &mut Frame, area: Rect, state: &AgentState) {
+    let block = panel(" Payment & Tip Log (r: reload · J/K: scroll · L: back) ");
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+    if state.payment_log.is_empty() {
+        let hint = Line::from(Span::styled(
+            " No autonomous payments or tips recorded yet (agent-payments.jsonl).",
+            Style::default().fg(MUTED),
+        ));
+        f.render_widget(Paragraph::new(hint), inner);
+        return;
+    }
+    let width = inner.width.max(10) as usize;
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    for entry in &state.payment_log {
+        let col = if entry.decision == "paid" { OK } else { WARN };
+        let ts = entry.ts.get(..19).unwrap_or(&entry.ts).replace('T', " ");
+        let reason = entry.reason.as_deref().map(|r| format!(" — {r}")).unwrap_or_default();
+        let text = format!(
+            "{ts}  [{}] {} {} · {} sats · {}@{}{} (day: {} sats)",
+            entry.decision.to_uppercase(),
+            entry.kind,
+            entry.protocol,
+            entry.amount_sats,
+            entry.tool,
+            entry.host,
+            reason,
+            entry.day_spent_sats,
+        );
+        for l in wrap_text(&text, width) {
+            lines.push(Line::from(Span::styled(l, Style::default().fg(col))));
+        }
+    }
+    let top = state.payment_scroll.min(lines.len().saturating_sub(inner.height as usize));
     let view: Vec<Line> = lines.into_iter().skip(top).take(inner.height as usize).collect();
     f.render_widget(Paragraph::new(view), inner);
 }
@@ -474,6 +540,7 @@ fn render_answer(f: &mut Frame, area: Rect, state: &AgentState, editing: bool) {
     let asked = match state.field {
         AgentField::Preimage => Some(("Preimage: ", &state.preimage)),
         AgentField::Address => Some(("Public key published at: ", &state.address)),
+        AgentField::DiscoverSite => Some(("Discover site: ", &state.discover_site)),
         AgentField::Site | AgentField::Args => None,
     };
     if let Some((label, input)) = asked.filter(|_| editing && inner.height > 1) {

@@ -11,8 +11,10 @@
 //! invoice and takes the preimage that your wallet gives you. Test money (testnet3) unless you say mainnet.
 
 pub mod cashu;
+pub mod discover;
 pub mod guardrails;
 pub mod metrics;
+pub mod wallet;
 
 use crate::config::{say, warn};
 use crate::identity::{self, Signer};
@@ -58,21 +60,121 @@ pub struct Settings {
     pub guardrails: Guardrails,
     /// Optional Prometheus `/metrics` listen address.
     pub metrics_addr: Option<String>,
+    /// Website to crawl lightly for popular stories (`LLM_DISCOVER_SITE`).
+    pub discover_site: String,
+    /// Maximum new stories to submit per discover run (`LLM_DISCOVER_MAX`).
+    pub discover_max: usize,
+    /// Home directory for agent state and the bundled Cashu wallet (`$LLM_HOME`).
+    pub llm_home: std::path::PathBuf,
+}
+
+/// Optional persistent agent defaults loaded from `$LLM_HOME/agent.json`.
+/// Environment variables and CLI flags override values from this file.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(default)]
+pub struct AgentFileConfig {
+    pub site: Option<String>,
+    pub network: Option<String>,
+    pub wallet: Option<String>,
+    pub cashu_command: Option<String>,
+    pub cashu_balance_command: Option<String>,
+    pub metrics_addr: Option<String>,
+    pub discover_site: Option<String>,
+    pub discover_max: Option<usize>,
+    pub auto_pay_402: Option<bool>,
+    pub auto_tip: Option<bool>,
+    pub max_sats_per_request: Option<u64>,
+    pub max_sats_per_session: Option<u64>,
+    pub max_sats_per_day: Option<u64>,
+    pub allowed_mints: Option<Vec<String>>,
+    pub allowed_hosts: Option<Vec<String>>,
+}
+
+fn default_llm_home() -> std::path::PathBuf {
+    std::env::var("LLM_HOME")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| dirs::home_dir().unwrap_or_default().join("llm"))
 }
 
 impl Settings {
     pub fn load() -> Result<Self> {
+        Self::load_from_home(&default_llm_home())
+    }
+
+    pub fn load_from_home(llm_home: &std::path::Path) -> Result<Self> {
         let var = |k: &str| std::env::var(k).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-        let site = var("LLM_AGENT_SITE").unwrap_or_else(|| DEFAULT_SITE.into());
-        let guardrails = Guardrails::load(&site);
+        let file_path = llm_home.join("agent.json");
+        let file_cfg: AgentFileConfig = match std::fs::read_to_string(&file_path) {
+            Ok(raw) => serde_json::from_str(&raw)
+                .map_err(|e| anyhow!("Invalid {}: {e}", file_path.display()))?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => AgentFileConfig::default(),
+            Err(e) => return Err(anyhow!("Could not read {}: {e}", file_path.display())),
+        };
+
+        let non_empty = |opt: Option<String>| opt.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let site = var("LLM_AGENT_SITE")
+            .or_else(|| non_empty(file_cfg.site))
+            .unwrap_or_else(|| DEFAULT_SITE.into());
+
+        let mut guardrails = Guardrails::default();
+        if let Some(v) = file_cfg.auto_pay_402 {
+            guardrails.auto_pay_402 = v;
+        }
+        if let Some(v) = file_cfg.auto_tip {
+            guardrails.auto_tip = v;
+        }
+        if let Some(v) = file_cfg.max_sats_per_request {
+            guardrails.max_sats_per_request = v;
+        }
+        if let Some(v) = file_cfg.max_sats_per_session {
+            guardrails.max_sats_per_session = v;
+        }
+        if let Some(v) = file_cfg.max_sats_per_day {
+            guardrails.max_sats_per_day = v;
+        }
+        if let Some(mints) = file_cfg.allowed_mints {
+            guardrails.allowed_mints = mints
+                .into_iter()
+                .map(|m| normalize_mint(&m))
+                .filter(|m| !m.is_empty())
+                .collect();
+        }
+        if let Some(hosts) = file_cfg.allowed_hosts {
+            guardrails.allowed_hosts = hosts
+                .into_iter()
+                .map(|h| h.trim().to_ascii_lowercase())
+                .filter(|h| !h.is_empty())
+                .collect();
+        }
+        guardrails.apply_env(&site);
+
+        let discover_site = var("LLM_DISCOVER_SITE")
+            .or_else(|| non_empty(file_cfg.discover_site))
+            .unwrap_or_else(|| discover::DEFAULT_DISCOVER_SITE.into());
+        let discover_max = var("LLM_DISCOVER_MAX")
+            .and_then(|s| s.parse::<usize>().ok())
+            .filter(|&n| n >= 1)
+            .or(file_cfg.discover_max.filter(|&n| n >= 1))
+            .unwrap_or(discover::DEFAULT_DISCOVER_MAX);
+        let network_str = var("LLM_PAY_NETWORK")
+            .or_else(|| non_empty(file_cfg.network))
+            .unwrap_or_default();
+
         Ok(Self {
             site,
-            network: parse_network(&var("LLM_PAY_NETWORK").unwrap_or_default())?,
-            wallet: var("LLM_PAY_COMMAND"),
-            cashu_command: var("LLM_CASHU_COMMAND"),
-            cashu_balance_command: var("LLM_CASHU_BALANCE_COMMAND"),
+            network: parse_network(&network_str)?,
+            wallet: var("LLM_PAY_COMMAND").or_else(|| non_empty(file_cfg.wallet)),
+            cashu_command: var("LLM_CASHU_COMMAND").or_else(|| non_empty(file_cfg.cashu_command)),
+            cashu_balance_command: var("LLM_CASHU_BALANCE_COMMAND")
+                .or_else(|| non_empty(file_cfg.cashu_balance_command)),
             guardrails,
-            metrics_addr: var("LLM_AGENT_METRICS_ADDR"),
+            metrics_addr: var("LLM_AGENT_METRICS_ADDR").or_else(|| non_empty(file_cfg.metrics_addr)),
+            discover_site,
+            discover_max,
+            llm_home: llm_home.to_path_buf(),
         })
     }
 }
@@ -748,8 +850,30 @@ fn record_decision_and_audit(
 }
 
 async fn refresh_balance(set: &Settings) -> Option<u64> {
-    let cmd = set.cashu_balance_command.as_deref()?;
-    cashu::read_cashu_balance(cmd).await.ok()
+    if let Some(cmd) = set.cashu_balance_command.as_deref() {
+        return cashu::read_cashu_balance(cmd).await.ok();
+    }
+    let mint = set
+        .guardrails
+        .allowed_mints
+        .first()
+        .map(String::as_str)
+        .unwrap_or(wallet::DEFAULT_CASHU_MINT);
+    wallet::balance(&set.llm_home, mint).await.ok()
+}
+
+async fn mint_cashu_token(
+    set: &Settings,
+    mint_url: &str,
+    amount_sats: u64,
+    unit: &str,
+    raw_request: &str,
+) -> Result<mcp_open_access::core::Redacted<String>, String> {
+    if let Some(cmd) = &set.cashu_command {
+        cashu::run_cashu_command(cmd, mint_url, amount_sats, unit, raw_request).await
+    } else {
+        wallet::send(&set.llm_home, mint_url, amount_sats).await
+    }
 }
 
 async fn handle_auto_tip(
@@ -769,14 +893,8 @@ async fn handle_auto_tip(
             &host, tool, "tip", "cashu", code, offer.amount_sats, Some(code.into()), None, tracker, metrics,
         );
     }
-    let Some(cmd) = &set.cashu_command else {
-        return record_decision_and_audit(
-            &host, tool, "tip", "cashu", "wallet_error", offer.amount_sats,
-            Some("LLM_CASHU_COMMAND is not set".into()), None, tracker, metrics,
-        );
-    };
-    let mint_url = mint_ref.unwrap_or_default();
-    let token = match cashu::run_cashu_command(cmd, mint_url, offer.amount_sats, &offer.unit, &offer.raw_request).await {
+    let mint_url = mint_ref.unwrap_or(wallet::DEFAULT_CASHU_MINT);
+    let token = match mint_cashu_token(set, mint_url, offer.amount_sats, &offer.unit, &offer.raw_request).await {
         Ok(t) => t,
         Err(e) => {
             return record_decision_and_audit(
@@ -893,20 +1011,13 @@ async fn handle_auto_402_challenges(
 
     let (hdr_name, hdr_val): (&'static str, String) = match ch.protocol {
         ProtocolId::Cashu => {
-            let Some(cmd) = &set.cashu_command else {
-                let _ = record_decision_and_audit(
-                    &host, &call.tool, "402", &proto, "wallet_error", amount_sats,
-                    Some("LLM_CASHU_COMMAND is not set".into()), None, tracker, metrics,
-                );
-                return Err("LLM_CASHU_COMMAND is not set".into());
-            };
             let unit = cashu_req.as_ref().and_then(|r| r.unit.as_deref()).unwrap_or("sat");
             let raw_req = cashu_req
                 .as_ref()
                 .map(|r| r.encode_nut18())
                 .unwrap_or_default();
-            let mint_url = mint.as_deref().unwrap_or_default();
-            let tok = match cashu::run_cashu_command(cmd, mint_url, amount_sats, unit, &raw_req).await {
+            let mint_url = mint.as_deref().unwrap_or(wallet::DEFAULT_CASHU_MINT);
+            let tok = match mint_cashu_token(set, mint_url, amount_sats, unit, &raw_req).await {
                 Ok(t) => t,
                 Err(e) => {
                     let _ = record_decision_and_audit(
@@ -1202,6 +1313,77 @@ pub async fn cmd_call(
     if reply.failed {
         bail!("{tool} failed.");
     }
+    Ok(())
+}
+
+pub async fn cmd_discover(
+    set: &Settings,
+    signer: Option<Signer>,
+    llm_home: &std::path::Path,
+    crawl_site: Option<&str>,
+    max: Option<usize>,
+) -> Result<()> {
+    let target = crawl_site.unwrap_or(&set.discover_site);
+    let limit = max.unwrap_or(set.discover_max).max(1);
+    let (client, _) = Client::connect(&set.site, signer).await.map_err(|e| anyhow!(e))?;
+    let mut tracker = SpendTracker::load(llm_home);
+    let reply = discover::discover_and_discuss(&client, set, &mut tracker, None, llm_home, target, limit, None)
+        .await
+        .map_err(|e| anyhow!(e))?;
+    print_reply(&reply);
+    if reply.failed {
+        bail!("discover failed.");
+    }
+    Ok(())
+}
+
+pub async fn cmd_cashu_balance(set: &Settings, mint: Option<&str>) -> Result<()> {
+    let mints: Vec<String> = match mint {
+        Some(m) => vec![normalize_mint(m)],
+        None if !set.guardrails.allowed_mints.is_empty() => set.guardrails.allowed_mints.clone(),
+        None => vec![wallet::DEFAULT_CASHU_MINT.to_string()],
+    };
+    for m in mints {
+        let bal = wallet::balance(&set.llm_home, &m).await.map_err(|e| anyhow!(e))?;
+        say(&format!("{m}: {bal} sats"));
+    }
+    Ok(())
+}
+
+pub async fn cmd_cashu_deposit(set: &Settings, sats: u64, mint: Option<&str>) -> Result<()> {
+    let mint_url = mint
+        .map(normalize_mint)
+        .or_else(|| set.guardrails.allowed_mints.first().cloned())
+        .unwrap_or_else(|| wallet::DEFAULT_CASHU_MINT.to_string());
+    let (quote_id, invoice) = wallet::mint_quote(&set.llm_home, &mint_url, sats)
+        .await
+        .map_err(|e| anyhow!(e))?;
+    say(&format!("Pay this Lightning invoice to fund {sats} sats on {mint_url}:"));
+    print_invoice(&invoice);
+    say(&format!("Quote ID: {quote_id}"));
+    println!("After paying, claim with:\n  llm agent cashu claim {quote_id}");
+    Ok(())
+}
+
+pub async fn cmd_cashu_claim(set: &Settings, quote_id: &str, mint: Option<&str>) -> Result<()> {
+    let mint_url = mint
+        .map(normalize_mint)
+        .or_else(|| set.guardrails.allowed_mints.first().cloned())
+        .unwrap_or_else(|| wallet::DEFAULT_CASHU_MINT.to_string());
+    let minted = wallet::mint_claim(&set.llm_home, &mint_url, quote_id)
+        .await
+        .map_err(|e| anyhow!(e))?;
+    let bal = wallet::balance(&set.llm_home, &mint_url).await.map_err(|e| anyhow!(e))?;
+    say(&format!("Minted {minted} sats on {mint_url}. Balance: {bal} sats."));
+    Ok(())
+}
+
+pub async fn cmd_cashu_receive(set: &Settings, token: &str) -> Result<()> {
+    let (mint_url, sats) = wallet::receive(&set.llm_home, token)
+        .await
+        .map_err(|e| anyhow!(e))?;
+    let bal = wallet::balance(&set.llm_home, &mint_url).await.map_err(|e| anyhow!(e))?;
+    say(&format!("Received {sats} sats on {mint_url}. Balance: {bal} sats."));
     Ok(())
 }
 

@@ -169,7 +169,7 @@ fn render_bottom_bar(f: &mut Frame, area: Rect, app: &App) {
         InputMode::Normal => match app.tab {
             Tab::Dashboard => "s:start S:start+upd x:stop I:install u:upd d:diag l:logs r:refresh ?:help q:quit",
             Tab::Models => "h/l:view j/k:sel d:default c:ctx v:vision /:filter Enter:get 4:add-4b m:mv r:rescan ?:help q:quit",
-            Tab::Chat => "i/Enter:type m:model t:fast R:reasoning Ctrl+L:reset j/k:scroll Esc:cancel ?:help q:quit",
+            Tab::Chat => "i/Enter:type ↑/↓:scroll ←/→:mercari z:zoom o:open v:overview m:model Esc:cancel ?:help q:quit",
             Tab::Logs => "w:watch e:errors h:show p:pause W:err-watch +/-:limit F:follow H:hist R:think ?:help q:quit",
             Tab::AnalyzeOcr => "a:analyze o:ocr j/k:field Enter/i:edit Space:cycle m:model R:run Esc:cancel ?:help q:quit",
             Tab::BenchEval => "b:bench e:eval m:model r:run s:suite J:judge f:fast N:no-run S:step Esc:stop ?:help q:quit",
@@ -467,6 +467,94 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
                             .border_style(Style::default().fg(ACCENT)),
                     ),
                 rect,
+            );
+        }
+        Modal::MercariZoom { cards, selected } => {
+            let rect = centered_rect(area, 88, 80);
+            f.render_widget(Clear, rect);
+            let n = cards.len();
+            let idx = (*selected).min(n.saturating_sub(1));
+            let Some(card) = cards.get(idx) else {
+                return;
+            };
+            let outer = Block::default()
+                .title(format!(
+                    " Mercari Product ({}/{n} · ←/→ switch · o/Enter: open in browser · Esc: close) ",
+                    idx + 1
+                ))
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(ACCENT));
+            let inner = outer.inner(rect);
+            f.render_widget(outer, rect);
+
+            let cols = ratatui::layout::Layout::default()
+                .direction(ratatui::layout::Direction::Horizontal)
+                .constraints([
+                    ratatui::layout::Constraint::Percentage(52),
+                    ratatui::layout::Constraint::Percentage(48),
+                ])
+                .split(inner);
+
+            let img_block = Block::default()
+                .title(" Picture ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(MUTED));
+            let img_inner = img_block.inner(cols[0]);
+            f.render_widget(img_block, cols[0]);
+            if let Some(ref bytes) = card.image_bytes {
+                let zoomed = tabs::chat::render_image_halfblocks(
+                    bytes,
+                    img_inner.width,
+                    img_inner.height,
+                );
+                if zoomed.is_empty() {
+                    f.render_widget(
+                        Paragraph::new(" (could not decode image)").style(Style::default().fg(MUTED)),
+                        img_inner,
+                    );
+                } else {
+                    f.render_widget(Paragraph::new(zoomed), img_inner);
+                }
+            } else {
+                f.render_widget(
+                    Paragraph::new(" (no image available)").style(Style::default().fg(MUTED)),
+                    img_inner,
+                );
+            }
+
+            let detail_block = Block::default()
+                .title(" Details ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(MUTED));
+            let detail_lines = vec![
+                Line::from(Span::styled(
+                    card.name.clone(),
+                    Style::default().fg(FG).add_modifier(Modifier::BOLD),
+                )),
+                Line::from(""),
+                Line::from(Span::styled(
+                    format!("Price: ¥{}", card.price),
+                    Style::default().fg(OK).add_modifier(Modifier::BOLD),
+                )),
+                Line::from(Span::styled(
+                    format!("Condition: {}", card.condition),
+                    Style::default().fg(FG),
+                )),
+                Line::from(""),
+                Line::from(Span::styled("Link (press o to open):", Style::default().fg(MUTED))),
+                Line::from(Span::styled(
+                    card.url.clone(),
+                    Style::default().fg(ACCENT).add_modifier(Modifier::UNDERLINED),
+                )),
+                Line::from(""),
+                Line::from(Span::styled("Description:", Style::default().fg(MUTED))),
+                Line::from(card.description.clone()),
+            ];
+            f.render_widget(
+                Paragraph::new(detail_lines)
+                    .block(detail_block)
+                    .wrap(Wrap { trim: false }),
+                cols[1],
             );
         }
     }

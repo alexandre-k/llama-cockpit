@@ -1,4 +1,5 @@
 use crate::config::{InstalledModelRow, CATALOG};
+use crate::hf_advisor::clean_recommendation_text;
 use crate::install::{HfRepo, HfRepoFiles};
 use crate::orphans::{fmt_gb, CleanupReport};
 use crate::tui::app::DownloadProgress;
@@ -59,6 +60,15 @@ pub struct ModelsState {
     pub hf_file_sel: usize,
     pub hf_focus_files: bool,
     pub hf_error: Option<String>,
+    pub hf_ai_enabled: bool,
+    pub hf_ai_model: Option<String>,
+    pub hf_ai_running: bool,
+    pub hf_ai_status: String,
+    pub hf_ai_answer: String,
+    pub hf_ai_error: Option<String>,
+    pub hf_ai_picked_repo: Option<String>,
+    pub hf_ai_picked_file: Option<String>,
+    pub hf_ai_scroll: u16,
 }
 
 impl Default for ModelsState {
@@ -85,6 +95,15 @@ impl Default for ModelsState {
             hf_file_sel: 0,
             hf_focus_files: false,
             hf_error: None,
+            hf_ai_enabled: true,
+            hf_ai_model: None,
+            hf_ai_running: false,
+            hf_ai_status: String::new(),
+            hf_ai_answer: String::new(),
+            hf_ai_error: None,
+            hf_ai_picked_repo: None,
+            hf_ai_picked_file: None,
+            hf_ai_scroll: 0,
         }
     }
 }
@@ -426,16 +445,21 @@ fn render_cleanup(f: &mut Frame, area: Rect, state: &ModelsState) {
 fn render_huggingface(f: &mut Frame, area: Rect, state: &ModelsState, spinner: char) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(3), Constraint::Min(5)])
+        .constraints([Constraint::Length(3), Constraint::Min(8)])
         .split(area);
 
     let search_border = if state.filtering { ACCENT } else { MUTED };
+    let ai_badge = if state.hf_ai_enabled {
+        Span::styled("  [AI: ON]", Style::default().fg(OK).add_modifier(Modifier::BOLD))
+    } else {
+        Span::styled("  [AI: off]", Style::default().fg(MUTED))
+    };
     let search_status = if state.hf_searching {
         format!("  {spinner} searching...")
     } else if let Some(err) = &state.hf_error {
         format!("  {err}")
     } else {
-        "  Enter: search · Space: repos/files · Enter/a: download (+ auto mmproj)".to_string()
+        "  Enter: search · r: AI advise · t: AI on/off · m: model · Space: focus · Enter/a: get".to_string()
     };
     let search_line = Line::from(vec![
         Span::styled(" / ", Style::default().fg(if state.filtering { ACCENT } else { MUTED })),
@@ -445,6 +469,7 @@ fn render_huggingface(f: &mut Frame, area: Rect, state: &ModelsState, spinner: c
         } else {
             Span::raw("")
         },
+        ai_badge,
         Span::styled(
             search_status,
             Style::default().fg(if state.hf_error.is_some() { ERR } else { MUTED }),
@@ -460,22 +485,27 @@ fn render_huggingface(f: &mut Frame, area: Rect, state: &ModelsState, spinner: c
         chunks[0],
     );
 
-    let cols = if chunks[1].width >= 96 {
+    let vsplit = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Percentage(60), Constraint::Percentage(40)])
+        .split(chunks[1]);
+
+    let cols = if vsplit[0].width >= 96 {
         Layout::default()
             .direction(Direction::Horizontal)
             .constraints([Constraint::Percentage(48), Constraint::Percentage(52)])
-            .split(chunks[1])
+            .split(vsplit[0])
     } else {
         Layout::default()
             .direction(Direction::Vertical)
             .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
-            .split(chunks[1])
+            .split(vsplit[0])
     };
 
     let repo_border = if !state.hf_focus_files { ACCENT } else { MUTED };
     if state.hf_repos.is_empty() {
         f.render_widget(
-            Paragraph::new(" Press / and type a model name (e.g. qwen3.5, gemma-4, mistral) then Enter.")
+            Paragraph::new(" Press / and describe what you want (e.g. 'best 7b coding model' or 'qwen3.5') then Enter.")
                 .block(
                     Block::default()
                         .title(" Repositories ")
@@ -500,11 +530,22 @@ fn render_huggingface(f: &mut Frame, area: Rect, state: &ModelsState, spinner: c
                 } else {
                     r.downloads.to_string()
                 };
-                Row::new([
-                    truncate_display(&r.id, repo_w.max(12)),
+                let is_pick = state.hf_ai_picked_repo.as_deref() == Some(r.id.as_str());
+                let label = if is_pick {
+                    format!("★ {}", r.id)
+                } else {
+                    r.id.clone()
+                };
+                let row = Row::new([
+                    truncate_display(&label, repo_w.max(12)),
                     dl,
                     if r.has_vision_tag { "vis" } else { "-" }.to_string(),
-                ])
+                ]);
+                if is_pick {
+                    row.style(Style::default().fg(OK))
+                } else {
+                    row
+                }
             })
             .collect();
         let table = Table::new(
@@ -526,68 +567,132 @@ fn render_huggingface(f: &mut Frame, area: Rect, state: &ModelsState, spinner: c
     }
 
     let file_border = if state.hf_focus_files { ACCENT } else { MUTED };
-    let Some(files) = &state.hf_files else {
-        f.render_widget(
-            Paragraph::new(" Select a repository and press Enter to list GGUF & vision (mmproj) files.")
-                .block(
-                    Block::default()
-                        .title(" GGUF Files ")
-                        .borders(Borders::ALL)
-                        .border_style(Style::default().fg(file_border)),
-                )
-                .style(Style::default().fg(MUTED)),
-            cols[1],
-        );
-        return;
-    };
-
-    let vis_note = match &files.best_mmproj {
-        Some(m) => format!(" · Auto-vision: {}", m.path.rsplit('/').next().unwrap_or(&m.path)),
-        None => String::new(),
-    };
-    let file_title = format!(" GGUF Files{} ", truncate_display(&vis_note, 38));
-    if files.ggufs.is_empty() {
-        f.render_widget(
-            Paragraph::new(" No .gguf files found in this repo.")
-                .block(
-                    Block::default()
-                        .title(file_title)
-                        .borders(Borders::ALL)
-                        .border_style(Style::default().fg(file_border)),
-                )
-                .style(Style::default().fg(MUTED)),
-            cols[1],
-        );
-        return;
+    match &state.hf_files {
+        None => {
+            f.render_widget(
+                Paragraph::new(" Select a repository and press Enter to list GGUF & vision (mmproj) files.")
+                    .block(
+                        Block::default()
+                            .title(" GGUF Files ")
+                            .borders(Borders::ALL)
+                            .border_style(Style::default().fg(file_border)),
+                    )
+                    .style(Style::default().fg(MUTED)),
+                cols[1],
+            );
+        }
+        Some(files) => {
+            let vis_note = match &files.best_mmproj {
+                Some(m) => format!(" · Auto-vision: {}", m.path.rsplit('/').next().unwrap_or(&m.path)),
+                None => String::new(),
+            };
+            let file_title = format!(" GGUF Files{} ", truncate_display(&vis_note, 38));
+            if files.ggufs.is_empty() {
+                f.render_widget(
+                    Paragraph::new(" No .gguf files found in this repo.")
+                        .block(
+                            Block::default()
+                                .title(file_title)
+                                .borders(Borders::ALL)
+                                .border_style(Style::default().fg(file_border)),
+                        )
+                        .style(Style::default().fg(MUTED)),
+                    cols[1],
+                );
+            } else {
+                let header = Row::new(["FILE", "SIZE"])
+                    .style(Style::default().fg(MUTED).add_modifier(Modifier::BOLD));
+                let file_w = cols[1].width.saturating_sub(14) as usize;
+                let rows: Vec<Row> = files
+                    .ggufs
+                    .iter()
+                    .map(|f_item| {
+                        let base = f_item.path.rsplit('/').next().unwrap_or(&f_item.path);
+                        let is_pick =
+                            state.hf_ai_picked_file.as_deref() == Some(f_item.path.as_str());
+                        let label = if is_pick {
+                            format!("★ {base}")
+                        } else {
+                            base.to_string()
+                        };
+                        let row = Row::new([
+                            truncate_display(&label, file_w.max(12)),
+                            fmt_gb(f_item.size_bytes),
+                        ]);
+                        if is_pick {
+                            row.style(Style::default().fg(OK))
+                        } else {
+                            row
+                        }
+                    })
+                    .collect();
+                let table = Table::new(rows, [Constraint::Min(12), Constraint::Length(8)])
+                    .header(header)
+                    .block(
+                        Block::default()
+                            .title(file_title)
+                            .borders(Borders::ALL)
+                            .border_style(Style::default().fg(file_border)),
+                    )
+                    .row_highlight_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
+                    .highlight_symbol("▸ ");
+                let mut ts = TableState::default();
+                ts.select(Some(state.hf_file_sel.min(files.ggufs.len() - 1)));
+                f.render_stateful_widget(table, cols[1], &mut ts);
+            }
+        }
     }
 
-    let header = Row::new(["FILE", "SIZE"])
-        .style(Style::default().fg(MUTED).add_modifier(Modifier::BOLD));
-    let file_w = cols[1].width.saturating_sub(14) as usize;
-    let rows: Vec<Row> = files
-        .ggufs
-        .iter()
-        .map(|f_item| {
-            let base = f_item.path.rsplit('/').next().unwrap_or(&f_item.path);
-            Row::new([
-                truncate_display(base, file_w.max(12)),
-                fmt_gb(f_item.size_bytes),
-            ])
-        })
-        .collect();
-    let table = Table::new(rows, [Constraint::Min(12), Constraint::Length(8)])
-        .header(header)
-        .block(
-            Block::default()
-                .title(file_title)
-                .borders(Borders::ALL)
-                .border_style(Style::default().fg(file_border)),
+    render_hf_advisor(f, vsplit[1], state, spinner);
+}
+
+fn render_hf_advisor(f: &mut Frame, area: Rect, state: &ModelsState, spinner: char) {
+    let model_label = state.hf_ai_model.as_deref().unwrap_or("auto");
+    let title = if state.hf_ai_running {
+        format!(" {spinner} AI Advisor (llama-swap · {model_label}) — X/Esc cancel ")
+    } else {
+        format!(" AI Advisor (llama-swap · {model_label} · r: advise · m: model · J/K: scroll) ")
+    };
+    let border_col = if state.hf_ai_running {
+        ACCENT
+    } else if state.hf_ai_error.is_some() {
+        WARN
+    } else {
+        MUTED
+    };
+    let block = Block::default()
+        .title(title)
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(border_col));
+
+    let cleaned = clean_recommendation_text(&state.hf_ai_answer);
+    let (body, style) = if !cleaned.is_empty() {
+        (cleaned, Style::default().fg(FG))
+    } else if state.hf_ai_running {
+        let st = if state.hf_ai_status.is_empty() {
+            "Thinking...".to_string()
+        } else {
+            state.hf_ai_status.clone()
+        };
+        (format!(" {spinner} {st}"), Style::default().fg(ACCENT))
+    } else if let Some(ref err) = state.hf_ai_error {
+        (format!(" {err}"), Style::default().fg(WARN))
+    } else {
+        (
+            " Search for a model or describe what you need (e.g. 'best 7b coding model') — your local LLM on llama-swap will help search and recommend the best repo & GGUF quant."
+                .to_string(),
+            Style::default().fg(MUTED),
         )
-        .row_highlight_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
-        .highlight_symbol("▸ ");
-    let mut ts = TableState::default();
-    ts.select(Some(state.hf_file_sel.min(files.ggufs.len() - 1)));
-    f.render_stateful_widget(table, cols[1], &mut ts);
+    };
+
+    f.render_widget(
+        Paragraph::new(body)
+            .block(block)
+            .style(style)
+            .wrap(Wrap { trim: false })
+            .scroll((state.hf_ai_scroll, 0)),
+        area,
+    );
 }
 
 fn render_job_strip(f: &mut Frame, area: Rect, state: &ModelsState, spinner: char) {

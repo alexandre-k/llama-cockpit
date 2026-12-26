@@ -5,8 +5,10 @@ use crate::config::{self, AppConfig, CATALOG};
 use crate::eval::{self, BenchEvent, EvalConfig, EvalEvent, DEFAULT_PAIRS};
 use crate::github::GitHub;
 use crate::hf;
+use crate::hf_advisor::{self, HardwareContext, HfAdvisorEvent};
 use crate::identity::{self, Signer, Signing};
 use crate::install::{self, DiagRelease, ProgressMsg};
+use crate::mercari;
 use crate::ocr::{self, OcrEvent};
 use crate::orphans;
 use crate::show;
@@ -14,7 +16,9 @@ use crate::tui::event::AppEvent;
 use crate::tui::tabs::agent::{AgentField, AgentState, AgentView};
 use crate::tui::tabs::analyze_ocr::{AnalyzeOcrState, AnalyzeOcrSubView, LANG_PRESETS, OCR_MODES};
 use crate::tui::tabs::bench_eval::{BenchEvalState, BenchEvalSubView, StepPauseState, EVAL_SUITES};
-use crate::tui::tabs::chat::{ChatMessage, ChatRole, ChatState};
+use crate::tui::tabs::chat::{
+    append_chat_history_markdown, ChatMessage, ChatRole, ChatState, MercariCardPreview,
+};
 use crate::tui::tabs::dashboard::DashboardState;
 use crate::tui::tabs::logs::{LogsState, LogsSubView};
 use crate::tui::tabs::models::{ModelsState, ModelsSubView};
@@ -133,6 +137,7 @@ pub enum ModelPickerTarget {
     OcrModel,
     BenchModel,
     EvalJudge,
+    HfAdvisorModel,
 }
 
 #[derive(Debug, Clone)]
@@ -169,6 +174,11 @@ pub enum Modal {
     Pay(Box<Order>),
     /// The public key goes on the internet: what and where. Only `y` says yes.
     Publish(String),
+    /// Zoomed Mercari product card with large picture, description, and clickable link.
+    MercariZoom {
+        cards: Vec<crate::mercari::MercariProductCard>,
+        selected: usize,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -233,6 +243,7 @@ pub struct App {
     eval_cancel_tx: Option<oneshot::Sender<()>>,
     eval_step_tx: Option<mpsc::UnboundedSender<()>>,
     agent_handle: Option<JoinHandle<()>>,
+    hf_ai_handle: Option<JoinHandle<()>>,
 }
 
 impl App {
@@ -273,6 +284,7 @@ impl App {
             eval_cancel_tx: None,
             eval_step_tx: None,
             agent_handle: None,
+            hf_ai_handle: None,
         }
     }
 
@@ -647,22 +659,144 @@ impl App {
         }));
     }
 
+    fn hf_advisor_model(&self) -> String {
+        if let Some(ref m) = self.models.hf_ai_model {
+            return m.clone();
+        }
+        if let Some(ref mon) = self.dashboard.monitor {
+            if let Some(ready) = mon.models.iter().find(|m| m.state == "ready") {
+                return ready.id.clone();
+            }
+        }
+        self.cfg.default_model()
+    }
+
+    fn hf_hw_context(&self) -> HardwareContext {
+        let avail_ram_gb = if self.models.avail_ram_gb > 0 {
+            self.models.avail_ram_gb
+        } else {
+            install::avail_ram_gb()
+        };
+        let gpu_summary = self
+            .dashboard
+            .monitor
+            .as_ref()
+            .and_then(|m| m.gpu.as_ref())
+            .map(|g| {
+                format!(
+                    "{} ({:.1}/{:.1} GB VRAM used)",
+                    g.name,
+                    g.used / 1024.0,
+                    g.total / 1024.0
+                )
+            });
+        let installed_ids = self.models.installed.iter().map(|m| m.id.clone()).collect();
+        HardwareContext {
+            avail_ram_gb,
+            gpu_summary,
+            installed_ids,
+        }
+    }
+
+    fn cancel_hf_ai(&mut self) {
+        if let Some(h) = self.hf_ai_handle.take() {
+            h.abort();
+        }
+        self.models.hf_ai_running = false;
+        self.models.hf_ai_status.clear();
+    }
+
     fn start_hf_search(&mut self) {
         let query = self.models.hf_query.value().trim().to_string();
         if query.is_empty() {
             return;
         }
+        self.cancel_hf_ai();
         self.models.hf_searching = true;
         self.models.hf_error = None;
         self.models.hf_files = None;
         self.models.hf_focus_files = false;
+        self.models.hf_ai_answer.clear();
+        self.models.hf_ai_error = None;
+        self.models.hf_ai_picked_repo = None;
+        self.models.hf_ai_picked_file = None;
+        self.models.hf_ai_scroll = 0;
+
         let tx = self.event_tx.clone();
-        tokio::spawn(async move {
-            let res = install::search_hf_gguf(&query)
-                .await
-                .map_err(|e| e.to_string());
-            let _ = tx.send(AppEvent::HfSearchLoaded(res));
-        });
+        if self.models.hf_ai_enabled {
+            self.models.hf_ai_running = true;
+            self.models.hf_ai_status = "Planning Hugging Face search...".into();
+            let api = self.api.clone();
+            let model = self.hf_advisor_model();
+            let hw = self.hf_hw_context();
+            self.hf_ai_handle = Some(tokio::spawn(async move {
+                let res = hf_advisor::ai_search_hf_gguf(&api, &model, &query, &hw)
+                    .await
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(AppEvent::HfSearchAiLoaded(res));
+            }));
+        } else {
+            tokio::spawn(async move {
+                let res = install::search_hf_gguf(&query)
+                    .await
+                    .map_err(|e| e.to_string());
+                let _ = tx.send(AppEvent::HfSearchLoaded(res));
+            });
+        }
+    }
+
+    fn start_hf_ai_recommend_repos(&mut self) {
+        if self.models.hf_repos.is_empty() {
+            return;
+        }
+        self.cancel_hf_ai();
+        self.models.hf_ai_running = true;
+        self.models.hf_ai_status = "Evaluating repositories...".into();
+        self.models.hf_ai_answer.clear();
+        self.models.hf_ai_error = None;
+        self.models.hf_ai_picked_repo = None;
+        self.models.hf_ai_scroll = 0;
+
+        let api = self.api.clone();
+        let model = self.hf_advisor_model();
+        let query = self.models.hf_query.value().to_string();
+        let repos = self.models.hf_repos.clone();
+        let hw = self.hf_hw_context();
+        let tx = self.event_tx.clone();
+        self.hf_ai_handle = Some(tokio::spawn(async move {
+            hf_advisor::stream_recommend_repos(&api, &model, &query, &repos, &hw, |ev| {
+                let _ = tx.send(AppEvent::HfAdvisor(ev));
+            })
+            .await;
+        }));
+    }
+
+    fn start_hf_ai_recommend_file(&mut self) {
+        let Some(files) = self.models.hf_files.clone() else {
+            return;
+        };
+        if files.ggufs.is_empty() {
+            return;
+        }
+        self.cancel_hf_ai();
+        self.models.hf_ai_running = true;
+        self.models.hf_ai_status = "Evaluating GGUF quantizations...".into();
+        self.models.hf_ai_answer.clear();
+        self.models.hf_ai_error = None;
+        self.models.hf_ai_picked_file = None;
+        self.models.hf_ai_scroll = 0;
+
+        let api = self.api.clone();
+        let model = self.hf_advisor_model();
+        let query = self.models.hf_query.value().to_string();
+        let hw = self.hf_hw_context();
+        let tx = self.event_tx.clone();
+        self.hf_ai_handle = Some(tokio::spawn(async move {
+            hf_advisor::stream_recommend_file(&api, &model, &query, &files, &hw, |ev| {
+                let _ = tx.send(AppEvent::HfAdvisor(ev));
+            })
+            .await;
+        }));
     }
 
     fn start_hf_files(&mut self, repo_id: String) {
@@ -773,7 +907,13 @@ impl App {
             self.toast("Wait for current reply or press Esc to cancel.", ToastKind::Warn);
             return;
         }
-        self.chat.push_user_message(raw);
+        self.chat.push_user_message(raw.clone());
+        append_chat_history_markdown(
+            &self.cfg.llm_home,
+            &mut self.chat.chat_log_path,
+            "you",
+            &raw,
+        );
         self.chat.streaming = true;
         self.chat.stream_status = "waiting for server...".into();
         self.chat.live_reasoning.clear();
@@ -781,6 +921,44 @@ impl App {
         self.chat.live_tokens = 0;
         self.chat.live_tps = 0.0;
         self.chat.scroll_from_bottom = 0;
+
+        if let Some(criteria) = mercari::extract_mercari_query(&raw) {
+            let model_id = mercari::select_mercari_model(
+                &self.models.installed,
+                &self.chat.model,
+                &self.cfg.default_model(),
+            );
+            let model_id = if self.chat.fast && !model_id.ends_with(":fast") {
+                format!("{model_id}:fast")
+            } else {
+                model_id
+            };
+            self.chat.history.push(ChatMessage {
+                role: ChatRole::Notice,
+                content: format!("(@mercari using local model `{model_id}` + mercari-mcp)"),
+            });
+            let api = self.api.clone();
+            let tx = self.event_tx.clone();
+            self.chat_handle = Some(tokio::spawn(async move {
+                let tx_ev = tx.clone();
+                let tx_cards = tx.clone();
+                let res = mercari::run_mercari_chat_search(
+                    &api,
+                    &criteria,
+                    &model_id,
+                    move |ev| {
+                        let _ = tx_ev.send(AppEvent::ChatStream(ev));
+                    },
+                    move |cards| {
+                        let _ = tx_cards.send(AppEvent::MercariResults(cards));
+                    },
+                )
+                .await
+                .map_err(|e| e.to_string());
+                let _ = tx.send(AppEvent::ChatDone(res));
+            }));
+            return;
+        }
 
         let model_id = if self.chat.fast && !self.chat.model.ends_with(":fast") {
             format!("{}:fast", self.chat.model)
@@ -1068,6 +1246,53 @@ impl App {
         });
     }
 
+    fn start_agent_discover(&mut self) {
+        let site = self.agent.site.value().trim().to_string();
+        let signer = match Signer::load(&self.cfg, self.agent.signing) {
+            Ok(s) => s,
+            Err(e) => return self.toast(format!("{e}"), ToastKind::Error),
+        };
+        let existing_client = self.agent.client.clone().filter(|c| c.url() == site);
+        let existing_tools = self.agent.tools.clone();
+        let mut set = self.agent.settings.clone();
+        set.site = site.clone();
+        set.network = self.agent.network;
+        let mut tracker = self.agent.tracker.clone();
+        let metrics = self.agent.metrics.clone();
+        let llm_home = self.cfg.llm_home.clone();
+        let crawl_site = self.agent.discover_site.value().trim().to_string();
+        if crawl_site.is_empty() {
+            return self.toast("Discover site is empty (press D to set it).", ToastKind::Warn);
+        }
+        let max_per_run = self.agent.discover_max.max(1);
+        self.agent.reply = None;
+        self.spawn_agent(&format!("discovering from {crawl_site}..."), |tx| async move {
+            let client = match existing_client {
+                Some(c) if !existing_tools.is_empty() => c,
+                _ => match Client::connect(&site, signer).await {
+                    Ok((c, t)) => {
+                        let _ = tx.send(AgentEvent::Tools(Ok((Box::new(c.clone()), t))));
+                        c
+                    }
+                    Err(e) => return AgentEvent::Reply(Err(e)),
+                },
+            };
+            AgentEvent::Reply(
+                agent::discover::discover_and_discuss(
+                    &client,
+                    &set,
+                    &mut tracker,
+                    metrics.as_deref(),
+                    &llm_home,
+                    &crawl_site,
+                    max_per_run,
+                    Some(&tx),
+                )
+                .await,
+            )
+        });
+    }
+
     fn start_news_fetch(&mut self) {
         let site = self.agent.site.value().trim().to_string();
         let signer = match Signer::load(&self.cfg, self.agent.signing) {
@@ -1123,7 +1348,7 @@ impl App {
             .agent
             .tools
             .iter()
-            .find(|t| matches!(t.name.as_str(), "story" | "read_story" | "item" | "article"))
+            .find(|t| matches!(t.name.as_str(), "get_story" | "story" | "read_story" | "item" | "article"))
             .map(|t| t.name.clone());
         let (Some(client), Some(tool_name), Some(id)) = (self.agent.client.clone(), story_tool, item.id) else {
             self.agent.news_article = item.body.or(Some(item.title));
@@ -1258,6 +1483,15 @@ impl App {
                 if let Some(bal) = dec.balance_after_sats {
                     self.agent.balance_sats = Some(bal);
                 }
+                self.agent.payment_log = self.agent.tracker.recent_audit(100);
+                if dec.decision == "paid" {
+                    self.toast(
+                        format!("Paid {} ({}): {} sats", dec.kind, dec.protocol, dec.amount_sats),
+                        ToastKind::Ok,
+                    );
+                } else {
+                    self.toast(dec.summary_line(), ToastKind::Warn);
+                }
                 self.agent.last_decision = Some(dec);
                 return;
             }
@@ -1268,7 +1502,7 @@ impl App {
                 self.agent.client = Some(*client);
                 self.agent.tools = tools;
                 self.agent.select(0);
-                if self.agent.view == AgentView::News {
+                if matches!(self.agent.view, AgentView::News | AgentView::Payments) {
                     return;
                 }
             }
@@ -1322,6 +1556,16 @@ impl App {
             KeyCode::Char('K') | KeyCode::PageUp if self.agent.view == AgentView::News => {
                 self.agent.news_scroll = self.agent.news_scroll.saturating_sub(5);
             }
+            KeyCode::Char('J') | KeyCode::PageDown | KeyCode::Down | KeyCode::Char('j')
+                if self.agent.view == AgentView::Payments =>
+            {
+                self.agent.payment_scroll += 1;
+            }
+            KeyCode::Char('K') | KeyCode::PageUp | KeyCode::Up | KeyCode::Char('k')
+                if self.agent.view == AgentView::Payments =>
+            {
+                self.agent.payment_scroll = self.agent.payment_scroll.saturating_sub(1);
+            }
             KeyCode::Char('J') | KeyCode::PageDown => self.agent.scroll += 5,
             KeyCode::Char('K') | KeyCode::PageUp => self.agent.scroll = self.agent.scroll.saturating_sub(5),
             KeyCode::Char('Q') if self.agent.invoice().is_some() => self.agent.show_qr = true,
@@ -1337,13 +1581,41 @@ impl App {
             KeyCode::Char('w') => {
                 self.agent.view = match self.agent.view {
                     AgentView::Tools => AgentView::News,
-                    AgentView::News => AgentView::Tools,
+                    AgentView::News => AgentView::Payments,
+                    AgentView::Payments => AgentView::Tools,
                 };
                 if self.agent.view == AgentView::News && self.agent.news_items.is_empty() {
                     self.start_news_fetch();
+                } else if self.agent.view == AgentView::Payments {
+                    self.agent.payment_log = self.agent.tracker.recent_audit(100);
+                    self.agent.payment_scroll = 0;
                 }
             }
+            KeyCode::Char('L') => {
+                if self.agent.view == AgentView::Payments {
+                    self.agent.view = AgentView::Tools;
+                } else {
+                    self.agent.view = AgentView::Payments;
+                    self.agent.payment_log = self.agent.tracker.recent_audit(100);
+                    self.agent.payment_scroll = 0;
+                }
+            }
+            KeyCode::Char('d') => self.start_agent_discover(),
+            KeyCode::Char('D') => self.edit_agent_field(AgentField::DiscoverSite),
+            KeyCode::Char('[') => {
+                self.agent.discover_max = self.agent.discover_max.saturating_sub(1).max(1);
+                self.toast(format!("Discover max per run: {}", self.agent.discover_max), ToastKind::Info);
+            }
+            KeyCode::Char(']') => {
+                self.agent.discover_max = (self.agent.discover_max + 1).min(10);
+                self.toast(format!("Discover max per run: {}", self.agent.discover_max), ToastKind::Info);
+            }
             KeyCode::Char('r') if self.agent.view == AgentView::News => self.start_news_fetch(),
+            KeyCode::Char('r') if self.agent.view == AgentView::Payments => {
+                self.agent.payment_log = self.agent.tracker.recent_audit(100);
+                self.agent.payment_scroll = 0;
+                self.toast("Payment log reloaded.", ToastKind::Info);
+            }
             KeyCode::Down | KeyCode::Char('j') if self.agent.view == AgentView::News => {
                 if !self.agent.news_items.is_empty() {
                     self.agent.news_selected = (self.agent.news_selected + 1).min(self.agent.news_items.len() - 1);
@@ -1417,7 +1689,12 @@ impl App {
         }
         if matches!(target, ModelPickerTarget::EvalJudge) {
             options.insert(0, "(self)".into());
-        } else if matches!(target, ModelPickerTarget::AnalyzeModel | ModelPickerTarget::OcrModel) {
+        } else if matches!(
+            target,
+            ModelPickerTarget::AnalyzeModel
+                | ModelPickerTarget::OcrModel
+                | ModelPickerTarget::HfAdvisorModel
+        ) {
             options.insert(0, "(auto/default)".into());
         }
         self.open_modal(Modal::ModelPicker {
@@ -1595,6 +1872,34 @@ impl App {
                     Err(e) => self.models.hf_error = Some(e),
                 }
             }
+            AppEvent::HfSearchAiLoaded(res) => {
+                self.models.hf_searching = false;
+                match res {
+                    Ok((repos, used_ai, note)) => {
+                        self.models.hf_repos = repos;
+                        self.models.hf_repo_sel = 0;
+                        self.models.hf_focus_files = false;
+                        if self.models.hf_repos.is_empty() {
+                            self.models.hf_error = Some("No GGUF repos found.".into());
+                        }
+                        if let Some(n) = note {
+                            self.models.hf_ai_running = false;
+                            self.models.hf_ai_status.clear();
+                            self.models.hf_ai_error = Some(n);
+                        } else if used_ai && !self.models.hf_repos.is_empty() {
+                            self.start_hf_ai_recommend_repos();
+                        } else {
+                            self.models.hf_ai_running = false;
+                            self.models.hf_ai_status.clear();
+                        }
+                    }
+                    Err(e) => {
+                        self.models.hf_ai_running = false;
+                        self.models.hf_ai_status.clear();
+                        self.models.hf_error = Some(e);
+                    }
+                }
+            }
             AppEvent::HfFilesLoaded(res) => {
                 self.models.hf_searching = false;
                 match res {
@@ -1602,10 +1907,36 @@ impl App {
                         self.models.hf_files = Some(files);
                         self.models.hf_file_sel = 0;
                         self.models.hf_focus_files = true;
+                        self.models.hf_ai_picked_file = None;
+                        if self.models.hf_ai_enabled {
+                            self.start_hf_ai_recommend_file();
+                        }
                     }
                     Err(e) => self.models.hf_error = Some(e),
                 }
             }
+            AppEvent::HfAdvisor(ev) => match ev {
+                HfAdvisorEvent::Status(s) => self.models.hf_ai_status = s,
+                HfAdvisorEvent::Delta(d) => self.models.hf_ai_answer.push_str(&d),
+                HfAdvisorEvent::Done {
+                    picked_repo,
+                    picked_file,
+                } => {
+                    self.models.hf_ai_running = false;
+                    self.models.hf_ai_status.clear();
+                    if let Some(r) = picked_repo {
+                        self.models.hf_ai_picked_repo = Some(r);
+                    }
+                    if let Some(f) = picked_file {
+                        self.models.hf_ai_picked_file = Some(f);
+                    }
+                }
+                HfAdvisorEvent::Error(e) => {
+                    self.models.hf_ai_running = false;
+                    self.models.hf_ai_status.clear();
+                    self.models.hf_ai_error = Some(e);
+                }
+            },
             AppEvent::ChatStream(se) => match se {
                 StreamEvent::Status(s) => self.chat.stream_status = s,
                 StreamEvent::PromptProgress {
@@ -1650,6 +1981,12 @@ impl App {
                             role: ChatRole::Assistant,
                             content: ans.clone(),
                         });
+                        append_chat_history_markdown(
+                            &self.cfg.llm_home,
+                            &mut self.chat.chat_log_path,
+                            &stats.model,
+                            &ans,
+                        );
                         self.chat
                             .api_messages
                             .push(json!({"role": "assistant", "content": ans}));
@@ -1675,6 +2012,12 @@ impl App {
                         self.chat.api_messages.pop();
                     }
                 }
+            }
+            AppEvent::MercariResults(cards) => {
+                self.chat.mercari_cards =
+                    cards.into_iter().map(MercariCardPreview::from_card).collect();
+                self.chat.mercari_sel = 0;
+                self.chat.show_mercari_overview = !self.chat.mercari_cards.is_empty();
             }
             AppEvent::WatchItem(entry) => {
                 if self.logs.watch_entries.len() >= 500 {
@@ -1934,6 +2277,33 @@ impl App {
                 KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => self.mode = InputMode::Normal,
                 _ => self.modal = Some(Modal::Publish(plan)),
             },
+            Modal::MercariZoom { cards, mut selected } => match key.code {
+                KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('z') => {
+                    self.mode = InputMode::Normal;
+                }
+                KeyCode::Left | KeyCode::Char('h') => {
+                    if !cards.is_empty() {
+                        selected = if selected == 0 { cards.len() - 1 } else { selected - 1 };
+                        self.chat.mercari_sel = selected;
+                    }
+                    self.modal = Some(Modal::MercariZoom { cards, selected });
+                }
+                KeyCode::Right | KeyCode::Char('l') => {
+                    if !cards.is_empty() {
+                        selected = (selected + 1) % cards.len();
+                        self.chat.mercari_sel = selected;
+                    }
+                    self.modal = Some(Modal::MercariZoom { cards, selected });
+                }
+                KeyCode::Char('o') | KeyCode::Enter => {
+                    if let Some(card) = cards.get(selected) {
+                        let _ = std::process::Command::new("xdg-open").arg(&card.url).spawn();
+                        self.toast(format!("Opening {}", card.url), ToastKind::Info);
+                    }
+                    self.modal = Some(Modal::MercariZoom { cards, selected });
+                }
+                _ => self.modal = Some(Modal::MercariZoom { cards, selected }),
+            },
             Modal::Pay(order) => match key.code {
                 KeyCode::Char('y') | KeyCode::Char('Y') => {
                     self.mode = InputMode::Normal;
@@ -2135,6 +2505,15 @@ impl App {
                                     Some(choice.clone())
                                 };
                             }
+                            ModelPickerTarget::HfAdvisorModel => {
+                                self.models.hf_ai_model = if choice.starts_with('(') {
+                                    None
+                                } else {
+                                    Some(choice.clone())
+                                };
+                                let label = self.hf_advisor_model();
+                                self.toast(format!("HF AI advisor model: {label}"), ToastKind::Info);
+                            }
                         }
                     }
                 }
@@ -2242,6 +2621,20 @@ impl App {
                     KeyCode::Right => self.chat.input.move_right(),
                     KeyCode::Home => self.chat.input.home(),
                     KeyCode::End => self.chat.input.end(),
+                    KeyCode::Up => {
+                        self.chat.scroll_from_bottom = self.chat.scroll_from_bottom.saturating_add(2);
+                    }
+                    KeyCode::Down => {
+                        self.chat.scroll_from_bottom = self.chat.scroll_from_bottom.saturating_sub(2);
+                    }
+                    KeyCode::PageUp => {
+                        self.chat.scroll_from_bottom =
+                            self.chat.scroll_from_bottom.saturating_add(10);
+                    }
+                    KeyCode::PageDown => {
+                        self.chat.scroll_from_bottom =
+                            self.chat.scroll_from_bottom.saturating_sub(10);
+                    }
                     KeyCode::Char(c) => self.chat.input.insert_char(c),
                     _ => {}
                 }
@@ -2294,6 +2687,15 @@ impl App {
                             Ok(()) => self.set_agent_signing(Signing::On),
                             Err(e) => self.toast(format!("{e}"), ToastKind::Error),
                         },
+                        AgentField::DiscoverSite => {
+                            if self.agent.discover_site.value().trim().is_empty() {
+                                self.agent.discover_site.set_value(agent::discover::DEFAULT_DISCOVER_SITE);
+                            }
+                            self.toast(
+                                format!("Discover site: {}", self.agent.discover_site.value().trim()),
+                                ToastKind::Info,
+                            );
+                        }
                         AgentField::Site | AgentField::Args => {}
                     }
                 }
@@ -2534,6 +2936,41 @@ impl App {
                         self.start_hf_files(repo.id.clone());
                     }
                 }
+                KeyCode::Char('r') => {
+                    if self.models.hf_focus_files && self.models.hf_files.is_some() {
+                        self.start_hf_ai_recommend_file();
+                    } else if !self.models.hf_repos.is_empty() {
+                        self.start_hf_ai_recommend_repos();
+                    } else if self.models.hf_files.is_some() {
+                        self.start_hf_ai_recommend_file();
+                    } else {
+                        self.toast("Search for a model first (press /).", ToastKind::Info);
+                    }
+                }
+                KeyCode::Char('t') => {
+                    self.models.hf_ai_enabled = !self.models.hf_ai_enabled;
+                    self.toast(
+                        if self.models.hf_ai_enabled {
+                            "HF AI search & advisor ON"
+                        } else {
+                            "HF AI search & advisor OFF"
+                        },
+                        ToastKind::Info,
+                    );
+                }
+                KeyCode::Char('m') => self.open_model_picker(ModelPickerTarget::HfAdvisorModel),
+                KeyCode::Char('J') => {
+                    self.models.hf_ai_scroll = self.models.hf_ai_scroll.saturating_add(1);
+                }
+                KeyCode::Char('K') => {
+                    self.models.hf_ai_scroll = self.models.hf_ai_scroll.saturating_sub(1);
+                }
+                KeyCode::Char('X') | KeyCode::Esc => {
+                    if self.models.hf_ai_running {
+                        self.cancel_hf_ai();
+                        self.toast("AI recommendation cancelled.", ToastKind::Info);
+                    }
+                }
                 _ => {}
             },
             ModelsSubView::Cleanup => match key.code {
@@ -2586,6 +3023,55 @@ impl App {
             }
             KeyCode::Down | KeyCode::Char('j') => {
                 self.chat.scroll_from_bottom = self.chat.scroll_from_bottom.saturating_sub(2);
+            }
+            KeyCode::PageUp => {
+                self.chat.scroll_from_bottom = self.chat.scroll_from_bottom.saturating_add(10);
+            }
+            KeyCode::PageDown => {
+                self.chat.scroll_from_bottom = self.chat.scroll_from_bottom.saturating_sub(10);
+            }
+            KeyCode::Left | KeyCode::Char('h') => {
+                if !self.chat.mercari_cards.is_empty() {
+                    let n = self.chat.mercari_cards.len();
+                    self.chat.mercari_sel = if self.chat.mercari_sel == 0 {
+                        n - 1
+                    } else {
+                        self.chat.mercari_sel - 1
+                    };
+                }
+            }
+            KeyCode::Right | KeyCode::Char('l') => {
+                if !self.chat.mercari_cards.is_empty() {
+                    self.chat.mercari_sel =
+                        (self.chat.mercari_sel + 1) % self.chat.mercari_cards.len();
+                }
+            }
+            KeyCode::Char('z') => {
+                if !self.chat.mercari_cards.is_empty() {
+                    let cards = self
+                        .chat
+                        .mercari_cards
+                        .iter()
+                        .map(|p| p.card.clone())
+                        .collect();
+                    let selected = self
+                        .chat
+                        .mercari_sel
+                        .min(self.chat.mercari_cards.len() - 1);
+                    self.open_modal(Modal::MercariZoom { cards, selected });
+                }
+            }
+            KeyCode::Char('o') => {
+                if let Some(prev) = self.chat.mercari_cards.get(self.chat.mercari_sel) {
+                    let url = prev.card.url.clone();
+                    let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
+                    self.toast(format!("Opening {url}"), ToastKind::Info);
+                }
+            }
+            KeyCode::Char('v') => {
+                if !self.chat.mercari_cards.is_empty() {
+                    self.chat.show_mercari_overview = !self.chat.show_mercari_overview;
+                }
             }
             KeyCode::Esc => {
                 if self.chat.streaming {

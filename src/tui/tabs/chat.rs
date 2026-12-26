@@ -1,12 +1,19 @@
 use crate::api::{fmt_num, RunStats};
-use crate::tui::text::{wrap_text, TextInput};
+use crate::mercari::MercariProductCard;
+use crate::tui::text::{truncate_display, wrap_text, TextInput};
 use crate::tui::ui::{ACCENT, ERR, FG, MUTED, OK, WARN};
+use chrono::Local;
+use image::imageops::FilterType;
+use image::GenericImageView;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Modifier, Style};
+use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
 use ratatui::Frame;
 use serde_json::{json, Value};
+use std::fs::{self, OpenOptions};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone)]
 pub enum ChatRole {
@@ -21,6 +28,103 @@ pub enum ChatRole {
 pub struct ChatMessage {
     pub role: ChatRole,
     pub content: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct MercariCardPreview {
+    pub card: MercariProductCard,
+    pub thumb_lines: Vec<Line<'static>>,
+}
+
+impl MercariCardPreview {
+    pub fn from_card(card: MercariProductCard) -> Self {
+        let thumb_lines = card
+            .image_bytes
+            .as_deref()
+            .map(|b| render_image_halfblocks(b, 16, 6))
+            .unwrap_or_default();
+        Self { card, thumb_lines }
+    }
+}
+
+/// Render raw image bytes into Unicode half-block (`▀`) truecolor `Line`s for Ratatui.
+pub fn render_image_halfblocks(bytes: &[u8], max_cols: u16, max_rows: u16) -> Vec<Line<'static>> {
+    let Ok(img) = image::load_from_memory(bytes) else {
+        return Vec::new();
+    };
+    let (iw, ih) = img.dimensions();
+    if iw == 0 || ih == 0 || max_cols == 0 || max_rows == 0 {
+        return Vec::new();
+    }
+    let max_px_w = max_cols as f32;
+    let max_px_h = (max_rows as f32) * 2.0;
+    let scale = (max_px_w / iw as f32).min(max_px_h / ih as f32).min(1.0);
+    let target_w = ((iw as f32 * scale).round() as u32).max(1);
+    let mut target_h = ((ih as f32 * scale).round() as u32).max(2);
+    if target_h % 2 != 0 {
+        target_h += 1;
+    }
+    let resized = img.resize_exact(target_w, target_h, FilterType::Triangle).to_rgb8();
+
+    let mut lines = Vec::with_capacity((target_h / 2) as usize);
+    for y in (0..target_h).step_by(2) {
+        let mut spans = Vec::with_capacity(target_w as usize);
+        for x in 0..target_w {
+            let top = resized.get_pixel(x, y);
+            let bot = resized.get_pixel(x, (y + 1).min(target_h - 1));
+            spans.push(Span::styled(
+                "▀",
+                Style::default()
+                    .fg(Color::Rgb(top[0], top[1], top[2]))
+                    .bg(Color::Rgb(bot[0], bot[1], bot[2])),
+            ));
+        }
+        lines.push(Line::from(spans));
+    }
+    lines
+}
+
+/// Format text nicely for human reading & `grep`: wrap prose at 88 cols while keeping URLs intact.
+pub fn format_chat_markdown_lines(content: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for raw_line in content.lines() {
+        let trimmed = raw_line.trim_end();
+        if trimmed.is_empty() {
+            out.push(String::new());
+        } else if trimmed.contains("http://") || trimmed.contains("https://") {
+            out.push(trimmed.to_string());
+        } else {
+            for wrapped in wrap_text(trimmed, 88) {
+                out.push(wrapped);
+            }
+        }
+    }
+    out
+}
+
+/// Append a chat message to `~/llm/chats/chat_YYYYMMDD_HHMMSS.md` for easy grepping.
+pub fn append_chat_history_markdown(
+    llm_home: &Path,
+    path_opt: &mut Option<PathBuf>,
+    speaker: &str,
+    content: &str,
+) {
+    let dir = llm_home.join("chats");
+    if fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    let path = path_opt.get_or_insert_with(|| {
+        dir.join(format!("chat_{}.md", Local::now().format("%Y%m%d_%H%M%S")))
+    });
+    let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) else {
+        return;
+    };
+    let ts = Local::now().format("%Y-%m-%d %H:%M:%S");
+    let _ = writeln!(file, "## [{ts}] {speaker}");
+    for line in format_chat_markdown_lines(content) {
+        let _ = writeln!(file, "{line}");
+    }
+    let _ = writeln!(file);
 }
 
 pub struct ChatState {
@@ -40,6 +144,10 @@ pub struct ChatState {
     pub live_ctx_total: Option<u64>,
     pub last_stats: Option<RunStats>,
     pub scroll_from_bottom: usize,
+    pub chat_log_path: Option<PathBuf>,
+    pub mercari_cards: Vec<MercariCardPreview>,
+    pub mercari_sel: usize,
+    pub show_mercari_overview: bool,
 }
 
 impl ChatState {
@@ -61,6 +169,10 @@ impl ChatState {
             live_ctx_total: None,
             last_stats: None,
             scroll_from_bottom: 0,
+            chat_log_path: None,
+            mercari_cards: Vec::new(),
+            mercari_sel: 0,
+            show_mercari_overview: false,
         }
     }
 
@@ -83,6 +195,10 @@ impl ChatState {
         self.live_ctx_total = None;
         self.last_stats = None;
         self.scroll_from_bottom = 0;
+        self.chat_log_path = None;
+        self.mercari_cards.clear();
+        self.mercari_sel = 0;
+        self.show_mercari_overview = false;
         self.history.push(ChatMessage {
             role: ChatRole::Notice,
             content: "(new conversation: context emptied)".into(),
@@ -93,18 +209,111 @@ impl ChatState {
 pub fn render(f: &mut Frame, area: Rect, state: &ChatState, editing: bool, spinner: char) {
     let input_lines = (state.input.value().split('\n').count() as u16).clamp(1, 5);
     let composer_h = input_lines + 2;
+    let show_overview = state.show_mercari_overview && !state.mercari_cards.is_empty();
+    let mut constraints = vec![Constraint::Length(2), Constraint::Min(5)];
+    if show_overview {
+        constraints.push(Constraint::Length(12));
+    }
+    constraints.push(Constraint::Length(composer_h));
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([
-            Constraint::Length(2),
-            Constraint::Min(5),
-            Constraint::Length(composer_h),
-        ])
+        .constraints(constraints)
         .split(area);
 
     render_controls_bar(f, chunks[0], state, spinner);
     render_transcript(f, chunks[1], state);
-    render_composer(f, chunks[2], state, editing);
+    if show_overview {
+        render_mercari_overview(f, chunks[2], state);
+        render_composer(f, chunks[3], state, editing);
+    } else {
+        render_composer(f, chunks[2], state, editing);
+    }
+}
+
+fn render_mercari_overview(f: &mut Frame, area: Rect, state: &ChatState) {
+    let n = state.mercari_cards.len();
+    let sel = state.mercari_sel.min(n.saturating_sub(1));
+    let sel_url = state
+        .mercari_cards
+        .get(sel)
+        .map(|c| c.card.url.as_str())
+        .unwrap_or("");
+    let title = format!(
+        " Mercari Overview ({}/{n} · ←/→ select · z: zoom · o: open · v: hide) {} ",
+        sel + 1,
+        sel_url
+    );
+    let block = Block::default()
+        .title(truncate_display(&title, area.width.saturating_sub(2) as usize))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(ACCENT));
+    let inner = block.inner(area);
+    f.render_widget(block, area);
+
+    let max_visible = (inner.width / 22).max(1).min(4) as usize;
+    let start = if sel >= max_visible {
+        (sel + 1 - max_visible).min(n.saturating_sub(max_visible))
+    } else {
+        0
+    };
+    let end = (start + max_visible).min(n);
+    let count = end - start;
+    if count == 0 {
+        return;
+    }
+
+    let col_constraints: Vec<Constraint> = (0..count)
+        .map(|_| Constraint::Ratio(1, count as u32))
+        .collect();
+    let cols = Layout::default()
+        .direction(Direction::Horizontal)
+        .constraints(col_constraints)
+        .split(inner);
+
+    for (slot, idx) in (start..end).enumerate() {
+        let item = &state.mercari_cards[idx];
+        let is_sel = idx == sel;
+        let card_block = Block::default()
+            .borders(Borders::ALL)
+            .border_style(Style::default().fg(if is_sel { OK } else { MUTED }));
+        let card_inner = card_block.inner(cols[slot]);
+        f.render_widget(card_block, cols[slot]);
+
+        let split = Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Length(17), Constraint::Min(10)])
+            .split(card_inner);
+
+        if item.thumb_lines.is_empty() {
+            f.render_widget(
+                Paragraph::new(" (no img)").style(Style::default().fg(MUTED)),
+                split[0],
+            );
+        } else {
+            f.render_widget(Paragraph::new(item.thumb_lines.clone()), split[0]);
+        }
+
+        let info_w = split[1].width.saturating_sub(1) as usize;
+        let info_lines = vec![
+            Line::from(Span::styled(
+                truncate_display(&item.card.name, info_w),
+                Style::default().fg(FG).add_modifier(Modifier::BOLD),
+            )),
+            Line::from(Span::styled(
+                format!("¥{}", item.card.price),
+                Style::default().fg(OK).add_modifier(Modifier::BOLD),
+            )),
+            Line::from(Span::styled(
+                truncate_display(&item.card.condition, info_w),
+                Style::default().fg(MUTED),
+            )),
+            Line::from(Span::styled(
+                item.card.url.clone(),
+                Style::default().fg(ACCENT).add_modifier(Modifier::UNDERLINED),
+            )),
+        ];
+        f.render_widget(Paragraph::new(info_lines), split[1]);
+    }
 }
 
 fn render_controls_bar(f: &mut Frame, area: Rect, state: &ChatState, spinner: char) {
@@ -245,8 +454,17 @@ fn render_transcript(f: &mut Frame, area: Rect, state: &ChatState) {
                     state.model.clone(),
                     Style::default().fg(OK).add_modifier(Modifier::BOLD),
                 )));
-                for l in wrap_text(&msg.content, wrap_w) {
-                    lines.push(Line::from(format!("  {l}")));
+                for raw_l in msg.content.lines() {
+                    if raw_l.contains("http://") || raw_l.contains("https://") {
+                        lines.push(Line::from(Span::styled(
+                            format!("  {raw_l}"),
+                            Style::default().fg(ACCENT).add_modifier(Modifier::UNDERLINED),
+                        )));
+                    } else {
+                        for l in wrap_text(raw_l, wrap_w) {
+                            lines.push(Line::from(format!("  {l}")));
+                        }
+                    }
                 }
                 lines.push(Line::from(""));
             }
@@ -324,7 +542,7 @@ fn render_composer(f: &mut Frame, area: Rect, state: &ChatState, editing: bool) 
     let text = state.input.value();
     let lines: Vec<Line<'static>> = if text.is_empty() && !editing {
         vec![Line::from(Span::styled(
-            "Ask anything, or /fast, /think, /reset, /stats",
+            "Ask anything, @mercari <criteria>, or /fast, /think, /reset, /stats",
             Style::default().fg(MUTED),
         ))]
     } else {
@@ -339,5 +557,21 @@ fn render_composer(f: &mut Frame, area: Rect, state: &ChatState, editing: bool) 
         let x = inner.x + (col as u16).min(inner.width.saturating_sub(1));
         let y = inner.y + (row as u16).min(inner.height.saturating_sub(1));
         f.set_cursor_position((x, y));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_format_chat_markdown_lines_wraps_prose_and_preserves_urls() {
+        let long_prose = "This is a fairly long sentence that should be wrapped nicely so that it is easy for humans to read and grep in ~/llm/chats without super long lines.";
+        let url = "   https://jp.mercari.com/item/m123456789012345678901234567890123456789012345678901234567890";
+        let input = format!("{long_prose}\n{url}");
+        let lines = format_chat_markdown_lines(&input);
+        assert!(lines.len() >= 3);
+        assert!(lines[0].chars().count() <= 88);
+        assert_eq!(lines.last().unwrap(), url);
     }
 }

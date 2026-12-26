@@ -336,6 +336,9 @@ fn test_settings(site: &str, mint: &str, max_req: u64, max_sess: u64, max_day: u
             allowed_hosts: vec![host],
         },
         metrics_addr: None,
+        discover_site: crate::agent::discover::DEFAULT_DISCOVER_SITE.into(),
+        discover_max: crate::agent::discover::DEFAULT_DISCOVER_MAX,
+        llm_home: std::env::temp_dir(),
     }
 }
 
@@ -507,4 +510,36 @@ async fn test_agent_unsigned_by_default_and_standalone_signs_without_github() {
     identity::disable(&cfg).unwrap();
     assert_eq!(identity::status(&cfg), identity::IdentityStatus::Disabled);
     let _ = std::fs::remove_dir_all(&tmp);
+}
+
+#[test]
+fn test_settings_load_from_agent_json() {
+    let dir = std::env::temp_dir().join(format!("llm-agent-cfg-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join("agent.json"),
+        r#"{
+            "auto_tip": true,
+            "max_sats_per_request": 7,
+            "allowed_mints": ["https://mint.minibits.cash/Bitcoin/"],
+            "cashu_command": "cdk-cli send --mint {mint} --amount {amount} --unit {unit}",
+            "discover_max": 2
+        }"#,
+    )
+    .unwrap();
+
+    let set = Settings::load_from_home(&dir).unwrap();
+    assert!(set.guardrails.auto_tip);
+    assert_eq!(set.guardrails.max_sats_per_request, 7);
+    assert_eq!(
+        set.guardrails.allowed_mints,
+        vec!["https://mint.minibits.cash/Bitcoin".to_string()]
+    );
+    assert_eq!(
+        set.cashu_command.as_deref(),
+        Some("cdk-cli send --mint {mint} --amount {amount} --unit {unit}")
+    );
+    assert_eq!(set.discover_max, 2);
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -7,8 +7,10 @@ mod eval;
 mod explain;
 mod github;
 mod hf;
+mod hf_advisor;
 mod identity;
 mod install;
+mod mercari;
 mod monitor;
 mod ocr;
 mod orphans;
@@ -270,11 +272,50 @@ enum AgentCommands {
         /// How much, in satoshis (default: what the site suggests)
         sats: Option<u64>,
     },
+    /// Lightly crawl a site's first page and ask Agent News to discuss a new story
+    Discover {
+        /// Website to crawl lightly [env: LLM_DISCOVER_SITE, default: https://stacker.news]
+        #[arg(long)]
+        crawl_site: Option<String>,
+        /// Maximum new stories to submit in this run [env: LLM_DISCOVER_MAX, default: 1]
+        #[arg(long)]
+        max: Option<usize>,
+        #[command(flatten)]
+        auto: AgentAutoArgs,
+    },
+    /// Manage the bundled Cashu wallet (balance, deposit, claim, receive)
+    Cashu {
+        #[command(subcommand)]
+        what: CashuCommands,
+    },
     /// Test whether a site recognises this agent by its signature
     Identity {
         #[command(subcommand)]
         what: IdentityCommands,
     },
+}
+
+#[derive(Subcommand)]
+enum CashuCommands {
+    /// Show the bundled Cashu wallet balance
+    Balance {
+        #[arg(long)]
+        mint: Option<String>,
+    },
+    /// Create a Lightning invoice to fund the bundled Cashu wallet
+    Deposit {
+        sats: u64,
+        #[arg(long)]
+        mint: Option<String>,
+    },
+    /// Claim proofs for a paid deposit quote
+    Claim {
+        quote_id: String,
+        #[arg(long)]
+        mint: Option<String>,
+    },
+    /// Receive a cashuA/cashuB token into the bundled wallet
+    Receive { token: String },
 }
 
 #[derive(Subcommand)]
@@ -381,6 +422,18 @@ async fn run() -> anyhow::Result<()> {
                     let args = sats.map_or("{}".into(), |n| format!("{{\"amount_sats\": {n}}}"));
                     agent::cmd_call(&set, signer()?, &cfg.llm_home, "tip", &args).await
                 }
+                AgentCommands::Discover { crawl_site, max, auto } => {
+                    auto.apply(&mut set.guardrails);
+                    agent::cmd_discover(&set, signer()?, &cfg.llm_home, crawl_site.as_deref(), max).await
+                }
+                AgentCommands::Cashu { what } => match what {
+                    CashuCommands::Balance { mint } => agent::cmd_cashu_balance(&set, mint.as_deref()).await,
+                    CashuCommands::Deposit { sats, mint } => agent::cmd_cashu_deposit(&set, sats, mint.as_deref()).await,
+                    CashuCommands::Claim { quote_id, mint } => {
+                        agent::cmd_cashu_claim(&set, &quote_id, mint.as_deref()).await
+                    }
+                    CashuCommands::Receive { token } => agent::cmd_cashu_receive(&set, &token).await,
+                },
             }
         }
         Commands::Tui { tab, auto } => {

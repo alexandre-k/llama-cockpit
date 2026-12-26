@@ -1,3 +1,7 @@
+[workspace]
+members = [".", "crates/mercari-mcp"]
+resolver = "2"
+
 [package]
 name = "llama-cockpit"
 version = "0.1.0"
@@ -16,12 +20,15 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1.0"
 base64 = "0.22"
+cdk = { version = "0.18", default-features = false, features = ["wallet"] }
+cdk-sqlite = { version = "0.18", default-features = false, features = ["wallet"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4.5", features = ["derive"] }
 crossterm = "0.29.0"
 dirs = "5.0"
 flate2 = "1.0"
 futures-util = "0.3"
+gentle-crawl = "0.2.1"
 hex = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "tiff"] }
 libc = "0.2"

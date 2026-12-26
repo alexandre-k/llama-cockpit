@@ -3,7 +3,9 @@ use crate::analyze::AnalyzeEvent;
 use crate::api::{RunStats, StreamEvent};
 use crate::config::InstalledModelRow;
 use crate::eval::{BenchEvent, EvalEvent};
+use crate::hf_advisor::HfAdvisorEvent;
 use crate::install::{DiagRelease, HfRepo, HfRepoFiles, ProgressMsg, StatusSnapshot};
+use crate::mercari::MercariProductCard;
 use crate::monitor::MonitorSnapshot;
 use crate::ocr::OcrEvent;
 use crate::orphans::CleanupReport;
@@ -35,11 +37,14 @@ pub enum AppEvent {
     ModelJobDone(Result<String, String>),
     CleanupLoaded(CleanupReport),
     HfSearchLoaded(Result<Vec<HfRepo>, String>),
+    HfSearchAiLoaded(Result<(Vec<HfRepo>, bool, Option<String>), String>),
     HfFilesLoaded(Result<HfRepoFiles, String>),
+    HfAdvisor(HfAdvisorEvent),
 
     // Chat
     ChatStream(StreamEvent),
     ChatDone(Result<(String, String, RunStats), String>),
+    MercariResults(Vec<MercariProductCard>),
 
     // Logs (Watch / Errors / Show)
     WatchItem(WatchEntry),
