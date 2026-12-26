@@ -470,7 +470,7 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
             );
         }
         Modal::MercariZoom { cards, selected } => {
-            let rect = centered_rect(area, 88, 80);
+            let rect = centered_rect(area, 94, 92);
             f.render_widget(Clear, rect);
             let n = cards.len();
             let idx = (*selected).min(n.saturating_sub(1));
@@ -479,7 +479,7 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
             };
             let outer = Block::default()
                 .title(format!(
-                    " Mercari Product ({}/{n} · ←/→ switch · o/Enter: open in browser · Esc: close) ",
+                    " Mercari Product ({}/{n} · ←/→ switch · p: 720px pic · o/Enter: open link · Esc: close) ",
                     idx + 1
                 ))
                 .borders(Borders::ALL)
@@ -490,8 +490,8 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
             let cols = ratatui::layout::Layout::default()
                 .direction(ratatui::layout::Direction::Horizontal)
                 .constraints([
-                    ratatui::layout::Constraint::Percentage(52),
-                    ratatui::layout::Constraint::Percentage(48),
+                    ratatui::layout::Constraint::Percentage(62),
+                    ratatui::layout::Constraint::Percentage(38),
                 ])
                 .split(inner);
 

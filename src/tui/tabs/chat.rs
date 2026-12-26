@@ -64,7 +64,7 @@ pub fn render_image_halfblocks(bytes: &[u8], max_cols: u16, max_rows: u16) -> Ve
     if target_h % 2 != 0 {
         target_h += 1;
     }
-    let resized = img.resize_exact(target_w, target_h, FilterType::Triangle).to_rgb8();
+    let resized = img.resize_exact(target_w, target_h, FilterType::Lanczos3).to_rgb8();
 
     let mut lines = Vec::with_capacity((target_h / 2) as usize);
     for y in (0..target_h).step_by(2) {
@@ -206,13 +206,46 @@ impl ChatState {
     }
 }
 
+pub fn chat_autocomplete_candidates(input: &str) -> Vec<(&'static str, &'static str)> {
+    const ITEMS: &[(&str, &str)] = &[
+        ("@mercari", "Search jp.mercari.com via local mercari-mcp"),
+        ("/fast", "Disable thinking mode"),
+        ("/think", "Enable thinking mode"),
+        ("/reset", "Start a new conversation"),
+        ("/stats", "Show last reply speed & token stats"),
+    ];
+    let trimmed = input.trim_start();
+    if trimmed.is_empty() || trimmed.contains(' ') || trimmed.contains('\n') {
+        return Vec::new();
+    }
+    if !trimmed.starts_with('@') && !trimmed.starts_with('/') {
+        return Vec::new();
+    }
+    let low = trimmed.to_ascii_lowercase();
+    ITEMS
+        .iter()
+        .copied()
+        .filter(|(cmd, _)| cmd.starts_with(&low) && *cmd != low)
+        .collect()
+}
+
 pub fn render(f: &mut Frame, area: Rect, state: &ChatState, editing: bool, spinner: char) {
-    let input_lines = (state.input.value().split('\n').count() as u16).clamp(1, 5);
+    let composer_inner_w = area.width.saturating_sub(2).max(1) as usize;
+    let (wrapped_input, _, _) = state.input.wrap_with_cursor(composer_inner_w);
+    let input_lines = (wrapped_input.len() as u16).clamp(1, 6);
     let composer_h = input_lines + 2;
     let show_overview = state.show_mercari_overview && !state.mercari_cards.is_empty();
+    let ac = if editing {
+        chat_autocomplete_candidates(state.input.value())
+    } else {
+        Vec::new()
+    };
     let mut constraints = vec![Constraint::Length(2), Constraint::Min(5)];
     if show_overview {
         constraints.push(Constraint::Length(12));
+    }
+    if !ac.is_empty() {
+        constraints.push(Constraint::Length(1));
     }
     constraints.push(Constraint::Length(composer_h));
     let chunks = Layout::default()
@@ -222,12 +255,33 @@ pub fn render(f: &mut Frame, area: Rect, state: &ChatState, editing: bool, spinn
 
     render_controls_bar(f, chunks[0], state, spinner);
     render_transcript(f, chunks[1], state);
+    let mut idx = 2;
     if show_overview {
-        render_mercari_overview(f, chunks[2], state);
-        render_composer(f, chunks[3], state, editing);
-    } else {
-        render_composer(f, chunks[2], state, editing);
+        render_mercari_overview(f, chunks[idx], state);
+        idx += 1;
     }
+    if !ac.is_empty() {
+        let mut spans = vec![Span::styled(
+            " Tab complete: ",
+            Style::default().fg(MUTED),
+        )];
+        for (i, (cmd, desc)) in ac.iter().enumerate() {
+            if i > 0 {
+                spans.push(Span::styled("  ·  ", Style::default().fg(MUTED)));
+            }
+            spans.push(Span::styled(
+                *cmd,
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            ));
+            spans.push(Span::styled(
+                format!(" ({desc})"),
+                Style::default().fg(MUTED),
+            ));
+        }
+        f.render_widget(Paragraph::new(Line::from(spans)), chunks[idx]);
+        idx += 1;
+    }
+    render_composer(f, chunks[idx], state, editing);
 }
 
 fn render_mercari_overview(f: &mut Frame, area: Rect, state: &ChatState) {
@@ -540,29 +594,45 @@ fn render_composer(f: &mut Frame, area: Rect, state: &ChatState, editing: bool) 
     f.render_widget(block, area);
 
     let text = state.input.value();
-    let lines: Vec<Line<'static>> = if text.is_empty() && !editing {
-        vec![Line::from(Span::styled(
+    if text.is_empty() && !editing {
+        let lines = vec![Line::from(Span::styled(
             "Ask anything, @mercari <criteria>, or /fast, /think, /reset, /stats",
             Style::default().fg(MUTED),
-        ))]
+        ))];
+        f.render_widget(Paragraph::new(lines), inner);
     } else {
-        text.split('\n')
-            .map(|l| Line::from(l.to_string()))
-            .collect()
-    };
-    f.render_widget(Paragraph::new(lines), inner);
+        let wrap_w = inner.width.max(1) as usize;
+        let (wrapped, cur_row, cur_col) = state.input.wrap_with_cursor(wrap_w);
+        let vis_h = inner.height.max(1) as usize;
+        let scroll_y = cur_row.saturating_sub(vis_h - 1);
+        let lines: Vec<Line<'static>> = wrapped
+            .into_iter()
+            .skip(scroll_y)
+            .take(vis_h)
+            .map(Line::from)
+            .collect();
+        f.render_widget(Paragraph::new(lines), inner);
 
-    if editing {
-        let (row, col) = state.input.cursor_line_col();
-        let x = inner.x + (col as u16).min(inner.width.saturating_sub(1));
-        let y = inner.y + (row as u16).min(inner.height.saturating_sub(1));
-        f.set_cursor_position((x, y));
+        if editing {
+            let x = inner.x + (cur_col as u16).min(inner.width.saturating_sub(1));
+            let y = inner.y + ((cur_row - scroll_y) as u16).min(inner.height.saturating_sub(1));
+            f.set_cursor_position((x, y));
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn test_chat_autocomplete_candidates() {
+        let m = chat_autocomplete_candidates("@me");
+        assert_eq!(m.len(), 1);
+        assert_eq!(m[0].0, "@mercari");
+        assert!(chat_autocomplete_candidates("@mercari pixel").is_empty());
+        assert!(!chat_autocomplete_candidates("/f").is_empty());
+    }
 
     #[test]
     fn test_format_chat_markdown_lines_wraps_prose_and_preserves_urls() {

@@ -25,6 +25,20 @@ pub struct MercariProductCard {
     pub image_bytes: Option<Vec<u8>>,
 }
 
+/// Upgrade Mercari thumbnail URLs (e.g. `w=240`) to 720px (`w=720`) when not already `orig`.
+pub fn upgrade_mercari_photo_to_720px(url: &str) -> String {
+    if url.is_empty() || url.contains("/orig/") {
+        return url.to_string();
+    }
+    if let Some(pos) = url.find("/c!/w=") {
+        let after = &url[pos + 6..];
+        if let Some(slash) = after.find('/') {
+            return format!("{}/c!/w=720{}", &url[..pos], &after[slash..]);
+        }
+    }
+    url.to_string()
+}
+
 /// If `raw` contains `@mercari <criteria>`, return `Some(criteria)`.
 pub fn extract_mercari_query(raw: &str) -> Option<String> {
     let lower = raw.to_ascii_lowercase();
@@ -257,6 +271,72 @@ impl McpStdioClient {
         }
         Ok(res)
     }
+
+    async fn list_tools(&mut self) -> Result<Vec<Value>> {
+        let res = self.request("tools/list", json!({})).await?;
+        Ok(res
+            .get("tools")
+            .and_then(|v| v.as_array())
+            .cloned()
+            .unwrap_or_default())
+    }
+}
+
+/// Returns `true` if the Agent tab site string targets the local `mercari-mcp` crate.
+pub fn is_local_mercari_site(site: &str) -> bool {
+    let s = site.trim().to_ascii_lowercase();
+    s == "mercari-mcp" || s == "stdio://mercari-mcp" || s == "local://mercari-mcp"
+}
+
+/// List tools exposed by the local `mercari-mcp` stdio server for the Agent tab.
+pub async fn list_mercari_tools() -> Result<Vec<crate::agent::Tool>> {
+    let mut mcp = McpStdioClient::spawn().await?;
+    let raw_tools = mcp.list_tools().await?;
+    let mut out = Vec::new();
+    for t in raw_tools {
+        let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if name.is_empty() {
+            continue;
+        }
+        let about = t
+            .get("description")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let args = if name == "mercari_search" {
+            r#"{"keyword": "pixel 10 white", "limit": 10}"#.to_string()
+        } else if name == "mercari_get_item" {
+            r#"{"id": "m12345678901"}"#.to_string()
+        } else {
+            "{}".to_string()
+        };
+        out.push(crate::agent::Tool {
+            name,
+            about,
+            price: Some("free (local stdio)".into()),
+            args,
+        });
+    }
+    Ok(out)
+}
+
+/// Call a tool on the local `mercari-mcp` stdio server for the Agent tab.
+pub async fn call_mercari_tool_for_agent(name: &str, args_json: &str) -> Result<crate::agent::Reply> {
+    let args: Value = if args_json.trim().is_empty() {
+        json!({})
+    } else {
+        serde_json::from_str(args_json).map_err(|e| anyhow!("Invalid JSON args: {e}"))?
+    };
+    let mut mcp = McpStdioClient::spawn().await?;
+    let res = mcp.call_tool(name, args).await?;
+    let text = res
+        .get("content")
+        .and_then(|c| c.get(0))
+        .and_then(|c| c.get("text"))
+        .and_then(|t| t.as_str())
+        .unwrap_or("")
+        .to_string();
+    Ok(crate::agent::Reply::note(text))
 }
 
 /// Run the full `@mercari` workflow in Chat:
@@ -366,15 +446,15 @@ pub async fn run_mercari_chat_search(
             .and_then(|v| v.as_str())
             .unwrap_or("Unknown");
         let url = item.get("url").and_then(|v| v.as_str()).unwrap_or("");
-        let photo = detail
+        let photo_raw = detail
             .as_ref()
             .and_then(|d| d.get("photos"))
             .and_then(|p| p.as_array())
             .and_then(|a| a.first())
             .and_then(|v| v.as_str())
             .or_else(|| item.get("image_url").and_then(|v| v.as_str()))
-            .unwrap_or("")
-            .to_string();
+            .unwrap_or("");
+        let photo = upgrade_mercari_photo_to_720px(photo_raw);
         let desc = detail
             .as_ref()
             .and_then(|d| d.get("description"))

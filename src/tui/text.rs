@@ -259,6 +259,46 @@ impl TextInput {
         self.cursor = self.cursor.saturating_sub(1);
     }
 
+    /// Soft-wrap buffer at `max_width` display columns and return `(lines, cursor_row, cursor_col)`.
+    pub fn wrap_with_cursor(&self, max_width: usize) -> (Vec<String>, usize, usize) {
+        let width = max_width.max(1);
+        let mut lines = Vec::new();
+        let mut cur = String::new();
+        let mut cur_w = 0usize;
+        let mut cur_row = 0usize;
+        let mut cur_col = 0usize;
+        let mut found_cursor = false;
+
+        for (idx, ch) in self.buf.chars().enumerate() {
+            if idx == self.cursor {
+                cur_row = lines.len();
+                cur_col = cur_w;
+                found_cursor = true;
+            }
+            if ch == '\n' {
+                lines.push(std::mem::take(&mut cur));
+                cur_w = 0;
+                continue;
+            }
+            let cw = char_width(ch);
+            if cur_w > 0 && cur_w + cw > width {
+                lines.push(std::mem::take(&mut cur));
+                cur_w = 0;
+            }
+            cur.push(ch);
+            cur_w += cw;
+        }
+        if !found_cursor {
+            cur_row = lines.len();
+            cur_col = cur_w;
+        }
+        lines.push(cur);
+        if lines.is_empty() {
+            lines.push(String::new());
+        }
+        (lines, cur_row, cur_col)
+    }
+
     pub fn move_right(&mut self) {
         let len = self.buf.chars().count();
         if self.cursor < len {
@@ -342,5 +382,16 @@ mod tests {
         ti.insert_str("test");
         assert_eq!(ti.value(), "本語\ntest");
         assert_eq!(ti.cursor_line_col(), (1, 4));
+    }
+
+    #[test]
+    fn test_wrap_with_cursor() {
+        let mut ti = TextInput::new("abcdefghij");
+        let (lines, row, col) = ti.wrap_with_cursor(4);
+        assert_eq!(lines, vec!["abcd", "efgh", "ij"]);
+        assert_eq!((row, col), (2, 2));
+        ti.move_left();
+        let (_, row2, col2) = ti.wrap_with_cursor(4);
+        assert_eq!((row2, col2), (2, 1));
     }
 }

@@ -759,6 +759,7 @@ pub fn parse_news_items(reply: &Reply) -> Vec<NewsItem> {
 #[derive(Debug)]
 pub enum AgentEvent {
     Tools(Result<(Box<Client>, Vec<Tool>), String>),
+    LocalTools(Result<Vec<Tool>, String>),
     Status(String),
     /// Paid, and the site has yet to take it: keep this until it has.
     Paid(Box<Order>, Proof),

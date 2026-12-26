@@ -17,7 +17,8 @@ use crate::tui::tabs::agent::{AgentField, AgentState, AgentView};
 use crate::tui::tabs::analyze_ocr::{AnalyzeOcrState, AnalyzeOcrSubView, LANG_PRESETS, OCR_MODES};
 use crate::tui::tabs::bench_eval::{BenchEvalState, BenchEvalSubView, StepPauseState, EVAL_SUITES};
 use crate::tui::tabs::chat::{
-    append_chat_history_markdown, ChatMessage, ChatRole, ChatState, MercariCardPreview,
+    append_chat_history_markdown, chat_autocomplete_candidates, ChatMessage, ChatRole, ChatState,
+    MercariCardPreview,
 };
 use crate::tui::tabs::dashboard::DashboardState;
 use crate::tui::tabs::logs::{LogsState, LogsSubView};
@@ -1209,6 +1210,15 @@ impl App {
 
     fn start_agent_connect(&mut self) {
         let site = self.agent.site.value().trim().to_string();
+        if mercari::is_local_mercari_site(&site) {
+            self.agent.client = None;
+            self.agent.tools.clear();
+            self.agent.reply = None;
+            self.spawn_agent("connecting to local mercari-mcp...", |_| async move {
+                AgentEvent::LocalTools(mercari::list_mercari_tools().await.map_err(|e| e.to_string()))
+            });
+            return;
+        }
         let signer = match Signer::load(&self.cfg, self.agent.signing) {
             Ok(s) => s,
             Err(e) => return self.toast(format!("{e}"), ToastKind::Error),
@@ -1220,6 +1230,22 @@ impl App {
     }
 
     fn start_agent_call(&mut self) {
+        if mercari::is_local_mercari_site(self.agent.site.value()) {
+            let Some(tool) = self.agent.tool().cloned() else {
+                self.toast("Press r to load mercari-mcp tools first.", ToastKind::Warn);
+                return;
+            };
+            let args = self.agent.args.value().to_string();
+            self.agent.reply = None;
+            self.spawn_agent("calling mercari-mcp...", |_| async move {
+                AgentEvent::Reply(
+                    mercari::call_mercari_tool_for_agent(&tool.name, &args)
+                        .await
+                        .map_err(|e| e.to_string()),
+                )
+            });
+            return;
+        }
         let (Some(client), Some(tool)) = (self.agent.client.clone(), self.agent.tool().cloned()) else {
             self.toast("Press r to load the site's tools first.", ToastKind::Warn);
             return;
@@ -1506,6 +1532,13 @@ impl App {
                     return;
                 }
             }
+            AgentEvent::LocalTools(Ok(tools)) => {
+                self.toast(format!("{} mercari-mcp tools.", tools.len()), ToastKind::Ok);
+                self.agent.client = None;
+                self.agent.tools = tools;
+                self.agent.select(0);
+            }
+            AgentEvent::LocalTools(Err(e)) => self.agent.error = Some(e),
             AgentEvent::Reply(Ok(reply)) => {
                 // The site answered on the payment, whichever way: sending the proof again changes nothing.
                 if reply.payment.is_some() {
@@ -2302,6 +2335,12 @@ impl App {
                     }
                     self.modal = Some(Modal::MercariZoom { cards, selected });
                 }
+                KeyCode::Char('p') => {
+                    if let Some(card) = cards.get(selected) {
+                        self.open_mercari_picture(card);
+                    }
+                    self.modal = Some(Modal::MercariZoom { cards, selected });
+                }
                 _ => self.modal = Some(Modal::MercariZoom { cards, selected }),
             },
             Modal::Pay(order) => match key.code {
@@ -2540,18 +2579,6 @@ impl App {
 
     fn handle_editing_key(&mut self, key: KeyEvent) {
         if key.code == KeyCode::Esc {
-            if self.tab == Tab::Chat && self.chat.streaming {
-                if let Some(h) = self.chat_handle.take() {
-                    h.abort();
-                }
-                self.chat.streaming = false;
-                self.chat.api_messages.pop();
-                self.chat.history.push(ChatMessage {
-                    role: ChatRole::Notice,
-                    content: "(stream cancelled)".into(),
-                });
-                return;
-            }
             if self.tab == Tab::Models {
                 self.models.filtering = false;
             }
@@ -2613,6 +2640,17 @@ impl App {
                             self.chat.input.insert_newline();
                         } else {
                             self.send_chat_input();
+                        }
+                    }
+                    KeyCode::Tab => {
+                        let ac = chat_autocomplete_candidates(self.chat.input.value());
+                        if let Some((cmd, _)) = ac.first() {
+                            let completed = if *cmd == "@mercari" {
+                                format!("{cmd} ")
+                            } else {
+                                cmd.to_string()
+                            };
+                            self.chat.input.set_value(&completed);
                         }
                     }
                     KeyCode::Backspace => self.chat.input.backspace(),
@@ -2998,6 +3036,24 @@ impl App {
         }
     }
 
+    fn open_mercari_picture(&mut self, card: &crate::mercari::MercariProductCard) {
+        if let Some(ref bytes) = card.image_bytes {
+            let dir = self.cfg.llm_home.join("chats").join("images");
+            if std::fs::create_dir_all(&dir).is_ok() {
+                let path = dir.join(format!("{}.jpg", card.id));
+                if std::fs::write(&path, bytes).is_ok() {
+                    let _ = std::process::Command::new("xdg-open").arg(&path).spawn();
+                    self.toast(format!("Opened 720px picture: {}", path.display()), ToastKind::Info);
+                    return;
+                }
+            }
+        }
+        if !card.photo_url.is_empty() {
+            let _ = std::process::Command::new("xdg-open").arg(&card.photo_url).spawn();
+            self.toast(format!("Opening {}", card.photo_url), ToastKind::Info);
+        }
+    }
+
     fn handle_chat_key(&mut self, key: KeyEvent) {
         if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('l') {
             self.chat.reset();
@@ -3066,6 +3122,11 @@ impl App {
                     let url = prev.card.url.clone();
                     let _ = std::process::Command::new("xdg-open").arg(&url).spawn();
                     self.toast(format!("Opening {url}"), ToastKind::Info);
+                }
+            }
+            KeyCode::Char('p') => {
+                if let Some(prev) = self.chat.mercari_cards.get(self.chat.mercari_sel).cloned() {
+                    self.open_mercari_picture(&prev.card);
                 }
             }
             KeyCode::Char('v') => {
