@@ -1492,8 +1492,8 @@ dependencies = [
 
 [[package]]
 name = "mcp-open-access"
-version = "0.5.0"
-source = "git+https://github.com/alexandre-k/mcp-open-access?rev=6af1bb774d3f44c88930f5373da67f1466d712f0#6af1bb774d3f44c88930f5373da67f1466d712f0"
+version = "0.6.0"
+source = "git+https://github.com/alexandre-k/mcp-open-access?rev=845ca5c91e740c3c2936419bfcd77a9c3ca05456#845ca5c91e740c3c2936419bfcd77a9c3ca05456"
 dependencies = [
  "base64 0.22.1",
  "bech32",

@@ -4,13 +4,14 @@ use crate::api::{format_summary_plain, ApiClient, StreamEvent};
 use crate::config::{self, AppConfig, CATALOG};
 use crate::eval::{self, BenchEvent, EvalConfig, EvalEvent, DEFAULT_PAIRS};
 use crate::github::GitHub;
+use crate::hf;
 use crate::identity::{self, Signer, Signing};
 use crate::install::{self, DiagRelease, ProgressMsg};
 use crate::ocr::{self, OcrEvent};
 use crate::orphans;
 use crate::show;
 use crate::tui::event::AppEvent;
-use crate::tui::tabs::agent::{AgentField, AgentState};
+use crate::tui::tabs::agent::{AgentField, AgentState, AgentView};
 use crate::tui::tabs::analyze_ocr::{AnalyzeOcrState, AnalyzeOcrSubView, LANG_PRESETS, OCR_MODES};
 use crate::tui::tabs::bench_eval::{BenchEvalState, BenchEvalSubView, StepPauseState, EVAL_SUITES};
 use crate::tui::tabs::chat::{ChatMessage, ChatRole, ChatState};
@@ -646,6 +647,79 @@ impl App {
         }));
     }
 
+    fn start_hf_search(&mut self) {
+        let query = self.models.hf_query.value().trim().to_string();
+        if query.is_empty() {
+            return;
+        }
+        self.models.hf_searching = true;
+        self.models.hf_error = None;
+        self.models.hf_files = None;
+        self.models.hf_focus_files = false;
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let res = install::search_hf_gguf(&query)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppEvent::HfSearchLoaded(res));
+        });
+    }
+
+    fn start_hf_files(&mut self, repo_id: String) {
+        self.models.hf_searching = true;
+        self.models.hf_error = None;
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let res = install::fetch_hf_repo_files(&repo_id)
+                .await
+                .map_err(|e| e.to_string());
+            let _ = tx.send(AppEvent::HfFilesLoaded(res));
+        });
+    }
+
+    fn start_hf_download(&mut self) {
+        if self.models.job_running {
+            self.toast("A model download is already running.", ToastKind::Warn);
+            return;
+        }
+        let Some(files) = &self.models.hf_files else {
+            return;
+        };
+        let Some(gguf) = files.ggufs.get(self.models.hf_file_sel) else {
+            return;
+        };
+        let repo_id = files.repo_id.clone();
+        let gguf_path = gguf.path.clone();
+        let mmproj_path = files.best_mmproj.as_ref().map(|m| m.path.clone());
+        let fname = gguf_path.rsplit('/').next().unwrap_or(&gguf_path).to_string();
+        self.models.job_running = true;
+        self.models.job_status = format!("Downloading {fname}...");
+        self.models.job_progress = None;
+        let cfg = self.cfg.clone();
+        let tx = self.event_tx.clone();
+        self.model_job_handle = Some(tokio::spawn(async move {
+            let (ptx, mut prx) = mpsc::unbounded_channel::<ProgressMsg>();
+            let tx_fwd = tx.clone();
+            let fwd = tokio::spawn(async move {
+                while let Some(msg) = prx.recv().await {
+                    let _ = tx_fwd.send(AppEvent::ModelJobProgress(msg));
+                }
+            });
+            let res = install::download_hf_model_progress(
+                &cfg,
+                &repo_id,
+                &gguf_path,
+                mmproj_path.as_deref(),
+                &ptx,
+            )
+            .await
+            .map_err(|e| e.to_string());
+            drop(ptx);
+            let _ = fwd.await;
+            let _ = tx.send(AppEvent::ModelJobDone(res));
+        }));
+    }
+
     fn send_chat_input(&mut self) {
         let raw = self.chat.input.value().trim().to_string();
         if raw.is_empty() {
@@ -976,9 +1050,105 @@ impl App {
             Ok(c) => c,
             Err(e) => return self.toast(e, ToastKind::Error),
         };
-        let network = self.agent.network;
+        let mut set = self.agent.settings.clone();
+        set.site = client.url().to_string();
+        set.network = self.agent.network;
+        let mut tracker = self.agent.tracker.clone();
+        let metrics = self.agent.metrics.clone();
         self.agent.reply = None;
-        self.spawn_agent("calling...", |_| async move { AgentEvent::Reply(client.call(&call, None, network).await) });
+        self.spawn_agent("calling...", |tx| async move {
+            match agent::call_autonomous(&client, &call, &set, &mut tracker, metrics.as_deref()).await {
+                Ok((reply, Some(dec))) => {
+                    let _ = tx.send(AgentEvent::Decision(dec));
+                    AgentEvent::Reply(Ok(reply))
+                }
+                Ok((reply, None)) => AgentEvent::Reply(Ok(reply)),
+                Err(e) => AgentEvent::Reply(Err(e)),
+            }
+        });
+    }
+
+    fn start_news_fetch(&mut self) {
+        let site = self.agent.site.value().trim().to_string();
+        let signer = match Signer::load(&self.cfg, self.agent.signing) {
+            Ok(s) => s,
+            Err(e) => return self.toast(format!("{e}"), ToastKind::Error),
+        };
+        let existing_client = self.agent.client.clone().filter(|c| c.url() == site);
+        let existing_tools = self.agent.tools.clone();
+        let mut set = self.agent.settings.clone();
+        set.site = site.clone();
+        set.network = self.agent.network;
+        set.guardrails.auto_tip = true;
+        let mut tracker = self.agent.tracker.clone();
+        let metrics = self.agent.metrics.clone();
+        self.agent.news_article = None;
+        self.agent.news_scroll = 0;
+        self.spawn_agent("loading news (auto-tip)...", |tx| async move {
+            let (client, tools) = match existing_client {
+                Some(c) if !existing_tools.is_empty() => (c, existing_tools),
+                _ => match Client::connect(&site, signer).await {
+                    Ok((c, t)) => {
+                        let _ = tx.send(AgentEvent::Tools(Ok((Box::new(c.clone()), t.clone()))));
+                        (c, t)
+                    }
+                    Err(e) => return AgentEvent::Reply(Err(e)),
+                },
+            };
+            let tool_name = tools
+                .iter()
+                .find(|t| t.name == "front_page" || t.name == "latest")
+                .map(|t| t.name.clone())
+                .unwrap_or_else(|| "front_page".into());
+            let Ok(call) = Call::new(&tool_name, "{}") else {
+                return AgentEvent::Reply(Err("Invalid news tool call".into()));
+            };
+            match agent::call_autonomous(&client, &call, &set, &mut tracker, metrics.as_deref()).await {
+                Ok((reply, Some(dec))) => {
+                    let _ = tx.send(AgentEvent::Decision(dec));
+                    AgentEvent::Reply(Ok(reply))
+                }
+                Ok((reply, None)) => AgentEvent::Reply(Ok(reply)),
+                Err(e) => AgentEvent::Reply(Err(e)),
+            }
+        });
+    }
+
+    fn start_news_read(&mut self) {
+        let Some(item) = self.agent.news_items.get(self.agent.news_selected).cloned() else {
+            return;
+        };
+        self.agent.news_scroll = 0;
+        let story_tool = self
+            .agent
+            .tools
+            .iter()
+            .find(|t| matches!(t.name.as_str(), "story" | "read_story" | "item" | "article"))
+            .map(|t| t.name.clone());
+        let (Some(client), Some(tool_name), Some(id)) = (self.agent.client.clone(), story_tool, item.id) else {
+            self.agent.news_article = item.body.or(Some(item.title));
+            return;
+        };
+        let args = serde_json::json!({ "id": id }).to_string();
+        let Ok(call) = Call::new(&tool_name, &args) else {
+            return;
+        };
+        let mut set = self.agent.settings.clone();
+        set.site = client.url().to_string();
+        set.network = self.agent.network;
+        set.guardrails.auto_tip = true;
+        let mut tracker = self.agent.tracker.clone();
+        let metrics = self.agent.metrics.clone();
+        self.spawn_agent("reading story (auto-tip)...", |tx| async move {
+            match agent::call_autonomous(&client, &call, &set, &mut tracker, metrics.as_deref()).await {
+                Ok((reply, Some(dec))) => {
+                    let _ = tx.send(AgentEvent::Decision(dec));
+                    AgentEvent::Reply(Ok(reply))
+                }
+                Ok((reply, None)) => AgentEvent::Reply(Ok(reply)),
+                Err(e) => AgentEvent::Reply(Err(e)),
+            }
+        });
     }
 
     /// The connection to the site that an order is for: no other site sees its proof.
@@ -1082,16 +1252,40 @@ impl App {
                 self.agent.paid = Some((*order, proof));
                 return;
             }
+            AgentEvent::Decision(dec) => {
+                self.agent.tracker.reload_day();
+                self.agent.tracker.set_session_spent(dec.session_spent_sats);
+                if let Some(bal) = dec.balance_after_sats {
+                    self.agent.balance_sats = Some(bal);
+                }
+                self.agent.last_decision = Some(dec);
+                return;
+            }
             AgentEvent::Tools(Ok((client, tools))) => {
-                self.toast(format!("{} tools.", tools.len()), ToastKind::Ok);
+                if self.agent.view == AgentView::Tools {
+                    self.toast(format!("{} tools.", tools.len()), ToastKind::Ok);
+                }
                 self.agent.client = Some(*client);
                 self.agent.tools = tools;
                 self.agent.select(0);
+                if self.agent.view == AgentView::News {
+                    return;
+                }
             }
             AgentEvent::Reply(Ok(reply)) => {
                 // The site answered on the payment, whichever way: sending the proof again changes nothing.
                 if reply.payment.is_some() {
                     self.agent.paid = None;
+                }
+                if self.agent.view == AgentView::News {
+                    let parsed = agent::parse_news_items(&reply);
+                    if !parsed.is_empty() {
+                        self.agent.news_items = parsed;
+                        self.agent.news_selected = 0;
+                        self.agent.news_article = None;
+                    } else {
+                        self.agent.news_article = Some(reply.text.clone());
+                    }
                 }
                 self.agent.reply = Some(reply);
             }
@@ -1122,6 +1316,12 @@ impl App {
 
     fn handle_agent_key(&mut self, key: KeyEvent) {
         match key.code {
+            KeyCode::Char('J') | KeyCode::PageDown if self.agent.view == AgentView::News => {
+                self.agent.news_scroll += 5;
+            }
+            KeyCode::Char('K') | KeyCode::PageUp if self.agent.view == AgentView::News => {
+                self.agent.news_scroll = self.agent.news_scroll.saturating_sub(5);
+            }
             KeyCode::Char('J') | KeyCode::PageDown => self.agent.scroll += 5,
             KeyCode::Char('K') | KeyCode::PageUp => self.agent.scroll = self.agent.scroll.saturating_sub(5),
             KeyCode::Char('Q') if self.agent.invoice().is_some() => self.agent.show_qr = true,
@@ -1134,11 +1334,40 @@ impl App {
                 self.toast("Stopped.", ToastKind::Info);
             }
             _ if self.agent.running => self.toast("Still working. Esc stops it.", ToastKind::Info),
+            KeyCode::Char('w') => {
+                self.agent.view = match self.agent.view {
+                    AgentView::Tools => AgentView::News,
+                    AgentView::News => AgentView::Tools,
+                };
+                if self.agent.view == AgentView::News && self.agent.news_items.is_empty() {
+                    self.start_news_fetch();
+                }
+            }
+            KeyCode::Char('r') if self.agent.view == AgentView::News => self.start_news_fetch(),
+            KeyCode::Down | KeyCode::Char('j') if self.agent.view == AgentView::News => {
+                if !self.agent.news_items.is_empty() {
+                    self.agent.news_selected = (self.agent.news_selected + 1).min(self.agent.news_items.len() - 1);
+                    self.agent.news_scroll = 0;
+                }
+            }
+            KeyCode::Up | KeyCode::Char('k') if self.agent.view == AgentView::News => {
+                self.agent.news_selected = self.agent.news_selected.saturating_sub(1);
+                self.agent.news_scroll = 0;
+            }
+            KeyCode::Enter if self.agent.view == AgentView::News => self.start_news_read(),
             KeyCode::Char('r') => self.start_agent_connect(),
             KeyCode::Char('u') => self.edit_agent_field(AgentField::Site),
             KeyCode::Char('e') => self.edit_agent_field(AgentField::Args),
             KeyCode::Char('s') => self.set_agent_signing(self.agent.signing.next()),
             KeyCode::Char('g') => self.make_agent_key(),
+            KeyCode::Char('x') => match identity::disable(&self.cfg) {
+                Ok(()) => {
+                    self.agent.identity_status = identity::status(&self.cfg);
+                    self.set_agent_signing(Signing::Off);
+                    self.toast("Agent identity disabled (anonymous).", ToastKind::Info);
+                }
+                Err(e) => self.toast(format!("{e}"), ToastKind::Error),
+            },
             KeyCode::Char('P') => self.ask_to_publish(),
             KeyCode::Char('a') => {
                 self.agent.address.set_value(identity::address(&self.cfg).unwrap_or_default());
@@ -1351,6 +1580,31 @@ impl App {
             }
             AppEvent::CleanupLoaded(report) => {
                 self.models.cleanup = Some(report);
+            }
+            AppEvent::HfSearchLoaded(res) => {
+                self.models.hf_searching = false;
+                match res {
+                    Ok(repos) => {
+                        self.models.hf_repos = repos;
+                        self.models.hf_repo_sel = 0;
+                        self.models.hf_focus_files = false;
+                        if self.models.hf_repos.is_empty() {
+                            self.models.hf_error = Some("No GGUF repos found.".into());
+                        }
+                    }
+                    Err(e) => self.models.hf_error = Some(e),
+                }
+            }
+            AppEvent::HfFilesLoaded(res) => {
+                self.models.hf_searching = false;
+                match res {
+                    Ok(files) => {
+                        self.models.hf_files = Some(files);
+                        self.models.hf_file_sel = 0;
+                        self.models.hf_focus_files = true;
+                    }
+                    Err(e) => self.models.hf_error = Some(e),
+                }
             }
             AppEvent::ChatStream(se) => match se {
                 StreamEvent::Status(s) => self.chat.stream_status = s,
@@ -1620,6 +1874,23 @@ impl App {
                     self.toast(msg, if cancelled { ToastKind::Warn } else { ToastKind::Ok });
                 }
             },
+            AppEvent::HfDeviceCode { code, uri } => {
+                self.settings.hf_code = Some((code, uri));
+            }
+            AppEvent::HfAuthDone(res) => {
+                self.settings.hf_connecting = false;
+                self.settings.hf_code = None;
+                match res {
+                    Ok(msg) => {
+                        self.settings.last_message = Some(msg.clone());
+                        self.toast(msg, ToastKind::Ok);
+                    }
+                    Err(e) => {
+                        self.settings.last_message = Some(e.clone());
+                        self.toast(e, ToastKind::Error);
+                    }
+                }
+            }
             AppEvent::Agent(ev) => self.handle_agent_event(ev),
             AppEvent::EvalFinished(res) => {
                 self.bench_eval.eval_running = false;
@@ -1910,26 +2181,46 @@ impl App {
         }
 
         match self.tab {
-            Tab::Models => match key.code {
-                KeyCode::Enter => {
-                    self.models.filtering = false;
-                    self.mode = InputMode::Normal;
+            Tab::Models => {
+                if self.models.sub_view == ModelsSubView::HuggingFace {
+                    match key.code {
+                        KeyCode::Enter => {
+                            self.models.filtering = false;
+                            self.mode = InputMode::Normal;
+                            self.start_hf_search();
+                        }
+                        KeyCode::Backspace => self.models.hf_query.backspace(),
+                        KeyCode::Delete => self.models.hf_query.delete(),
+                        KeyCode::Left => self.models.hf_query.move_left(),
+                        KeyCode::Right => self.models.hf_query.move_right(),
+                        KeyCode::Home => self.models.hf_query.home(),
+                        KeyCode::End => self.models.hf_query.end(),
+                        KeyCode::Char(c) => self.models.hf_query.insert_char(c),
+                        _ => {}
+                    }
+                } else {
+                    match key.code {
+                        KeyCode::Enter => {
+                            self.models.filtering = false;
+                            self.mode = InputMode::Normal;
+                        }
+                        KeyCode::Backspace => {
+                            self.models.catalog_filter.backspace();
+                            self.models.catalog_sel = 0;
+                        }
+                        KeyCode::Delete => self.models.catalog_filter.delete(),
+                        KeyCode::Left => self.models.catalog_filter.move_left(),
+                        KeyCode::Right => self.models.catalog_filter.move_right(),
+                        KeyCode::Home => self.models.catalog_filter.home(),
+                        KeyCode::End => self.models.catalog_filter.end(),
+                        KeyCode::Char(c) => {
+                            self.models.catalog_filter.insert_char(c);
+                            self.models.catalog_sel = 0;
+                        }
+                        _ => {}
+                    }
                 }
-                KeyCode::Backspace => {
-                    self.models.catalog_filter.backspace();
-                    self.models.catalog_sel = 0;
-                }
-                KeyCode::Delete => self.models.catalog_filter.delete(),
-                KeyCode::Left => self.models.catalog_filter.move_left(),
-                KeyCode::Right => self.models.catalog_filter.move_right(),
-                KeyCode::Home => self.models.catalog_filter.home(),
-                KeyCode::End => self.models.catalog_filter.end(),
-                KeyCode::Char(c) => {
-                    self.models.catalog_filter.insert_char(c);
-                    self.models.catalog_sel = 0;
-                }
-                _ => {}
-            },
+            }
             Tab::Chat => {
                 if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('l') {
                     self.chat.reset();
@@ -2206,6 +2497,45 @@ impl App {
                     _ => {}
                 }
             }
+            ModelsSubView::HuggingFace => match key.code {
+                KeyCode::Char('/') => {
+                    self.models.filtering = true;
+                    self.mode = InputMode::Editing;
+                }
+                KeyCode::Char(' ') => {
+                    if self.models.hf_files.is_some() {
+                        self.models.hf_focus_files = !self.models.hf_focus_files;
+                    }
+                }
+                KeyCode::Down | KeyCode::Char('j') => {
+                    if self.models.hf_focus_files {
+                        if let Some(files) = &self.models.hf_files {
+                            if !files.ggufs.is_empty() {
+                                self.models.hf_file_sel =
+                                    (self.models.hf_file_sel + 1).min(files.ggufs.len() - 1);
+                            }
+                        }
+                    } else if !self.models.hf_repos.is_empty() {
+                        self.models.hf_repo_sel =
+                            (self.models.hf_repo_sel + 1).min(self.models.hf_repos.len() - 1);
+                    }
+                }
+                KeyCode::Up | KeyCode::Char('k') => {
+                    if self.models.hf_focus_files {
+                        self.models.hf_file_sel = self.models.hf_file_sel.saturating_sub(1);
+                    } else {
+                        self.models.hf_repo_sel = self.models.hf_repo_sel.saturating_sub(1);
+                    }
+                }
+                KeyCode::Enter | KeyCode::Char('a') => {
+                    if self.models.hf_focus_files {
+                        self.start_hf_download();
+                    } else if let Some(repo) = self.models.hf_repos.get(self.models.hf_repo_sel) {
+                        self.start_hf_files(repo.id.clone());
+                    }
+                }
+                _ => {}
+            },
             ModelsSubView::Cleanup => match key.code {
                 KeyCode::Down | KeyCode::Char('j') => {
                     self.models.cleanup_scroll = self.models.cleanup_scroll.saturating_add(1);
@@ -2630,8 +2960,76 @@ impl App {
                 }
                 Err(e) => self.toast(format!("{e}"), ToastKind::Error),
             },
+            KeyCode::Char('H') => self.start_hf_oauth(),
+            KeyCode::Char('D') => match hf::logout(&self.cfg) {
+                Ok(true) => {
+                    self.settings.last_message = Some("Disconnected Hugging Face token.".into());
+                    self.toast("Disconnected from Hugging Face.", ToastKind::Ok);
+                }
+                Ok(false) => self.toast("No stored Hugging Face token.", ToastKind::Info),
+                Err(e) => self.toast(format!("{e}"), ToastKind::Error),
+            },
             _ => {}
         }
+    }
+
+    fn start_hf_oauth(&mut self) {
+        if self.settings.hf_connecting {
+            return;
+        }
+        self.settings.hf_connecting = true;
+        self.settings.hf_code = None;
+        let cfg = self.cfg.clone();
+        let tx = self.event_tx.clone();
+        tokio::spawn(async move {
+            let base = hf::hf_base();
+            if let Some(client_id) = hf::hf_client_id().filter(|_| hf::is_headless_or_ssh()) {
+                let dc = match hf::start_device_flow(&base, &client_id).await {
+                    Ok(d) => d,
+                    Err(e) => {
+                        let _ = tx.send(AppEvent::HfAuthDone(Err(e)));
+                        return;
+                    }
+                };
+                let _ = tx.send(AppEvent::HfDeviceCode {
+                    code: dc.user_code.clone(),
+                    uri: dc.verification_uri.clone(),
+                });
+                let res = hf::poll_device_token(&cfg, &base, &client_id, &dc)
+                    .await
+                    .map(|s| {
+                        let who = s.username.unwrap_or_else(|| "Hugging Face".into());
+                        format!("Connected to Hugging Face as @{who}")
+                    });
+                let _ = tx.send(AppEvent::HfAuthDone(res));
+                return;
+            }
+
+            let (listener, client, auth_url, state, verifier) = match hf::prepare_pkce_login(&cfg, &base).await {
+                Ok(v) => v,
+                Err(e) => {
+                    let _ = tx.send(AppEvent::HfAuthDone(Err(e)));
+                    return;
+                }
+            };
+            let _ = tx.send(AppEvent::HfDeviceCode {
+                code: "Browser PKCE".into(),
+                uri: auth_url.clone(),
+            });
+            let _ = std::process::Command::new("xdg-open")
+                .arg(&auth_url)
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn();
+            let res = hf::finish_pkce_login(&cfg, listener, &client, &state, &verifier)
+                .await
+                .map(|s| {
+                    let who = s.username.unwrap_or_else(|| "Hugging Face".into());
+                    format!("Connected to Hugging Face as @{who}")
+                });
+            let _ = tx.send(AppEvent::HfAuthDone(res));
+        });
     }
 }
 

@@ -27,7 +27,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 libc = "0.2"
 lightning-invoice = "0.34"
 # Multi-protocol HTTP 402 client + legacy x402-lightning for src/agent.rs (no server/axum).
-mcp-open-access = { git = "https://github.com/alexandre-k/mcp-open-access", rev = "6af1bb774d3f44c88930f5373da67f1466d712f0", default-features = false, features = ["client", "x402", "l402", "mpp", "cashu", "reqwest", "mcp", "x402-lightning"] }
+mcp-open-access = { git = "https://github.com/alexandre-k/mcp-open-access", rev = "845ca5c91e740c3c2936419bfcd77a9c3ca05456", default-features = false, features = ["client", "x402", "l402", "mpp", "cashu", "reqwest", "mcp", "x402-lightning"] }
 url = "2"
 ed25519-dalek = { version = "3", default-features = false, features = ["zeroize"] }
 qrcode = { version = "0.15", default-features = false }
@@ -45,7 +45,7 @@ tokio = { version = "1.40", features = ["macros", "rt-multi-thread", "process", 
 # Make and sign test invoices as a Lightning node does.
 bitcoin = { version = "0.32", default-features = false, features = ["secp-recovery"] }
 # Agent News' own check of signatures.
-mcp-open-access = { git = "https://github.com/alexandre-k/mcp-open-access", rev = "6af1bb774d3f44c88930f5373da67f1466d712f0", default-features = false, features = ["identity"] }
+mcp-open-access = { git = "https://github.com/alexandre-k/mcp-open-access", rev = "845ca5c91e740c3c2936419bfcd77a9c3ca05456", default-features = false, features = ["identity"] }
 
 [profile.release]
 strip = true

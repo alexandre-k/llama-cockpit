@@ -1,4 +1,5 @@
 use crate::config::AppConfig;
+use crate::hf;
 use crate::tui::ui::{ACCENT, FG, MUTED, OK, WARN};
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
@@ -10,12 +11,14 @@ use ratatui::Frame;
 pub struct SettingsState {
     pub reveal_key: bool,
     pub last_message: Option<String>,
+    pub hf_connecting: bool,
+    pub hf_code: Option<(String, String)>,
 }
 
 pub fn render(f: &mut Frame, area: Rect, cfg: &AppConfig, state: &SettingsState) {
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(7), Constraint::Min(8)])
+        .constraints([Constraint::Length(7), Constraint::Length(5), Constraint::Min(6)])
         .split(area);
 
     // API Key section
@@ -77,8 +80,45 @@ pub fn render(f: &mut Frame, area: Rect, cfg: &AppConfig, state: &SettingsState)
         chunks[0],
     );
 
+    // Hugging Face OAuth section
+    let hf_st = hf::connection_status(cfg);
+    let hf_col = if hf_st.starts_with("Connected") { OK } else { MUTED };
+    let mut hf_lines = vec![
+        Line::from(vec![
+            Span::styled(" Status: ", Style::default().fg(MUTED)),
+            Span::styled(hf_st, Style::default().fg(hf_col).add_modifier(Modifier::BOLD)),
+        ]),
+        Line::from(vec![
+            Span::styled(" Actions:", Style::default().fg(MUTED)),
+            Span::raw("  "),
+            Span::styled("H", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+            Span::raw(" connect (zero-setup OAuth)  "),
+            Span::styled("D", Style::default().fg(WARN).add_modifier(Modifier::BOLD)),
+            Span::raw(" disconnect"),
+        ]),
+    ];
+    if let Some((code, uri)) = &state.hf_code {
+        hf_lines.push(Line::from(Span::styled(
+            format!(" Open {uri}  ·  Code: {code}"),
+            Style::default().fg(WARN).add_modifier(Modifier::BOLD),
+        )));
+    } else if state.hf_connecting {
+        hf_lines.push(Line::from(Span::styled(" Connecting to Hugging Face...", Style::default().fg(WARN))));
+    }
+    f.render_widget(
+        Paragraph::new(hf_lines).block(
+            Block::default()
+                .title(" Hugging Face (gated/private models) ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(MUTED)),
+        ),
+        chunks[1],
+    );
+
     // Environment & Paths
     let llm_no_key = std::env::var("LLM_NO_KEY").unwrap_or_default();
+    let llm_hf_cid = std::env::var("LLM_HF_CLIENT_ID").unwrap_or_default();
+    let llm_agent_sign = std::env::var("LLM_AGENT_SIGN").unwrap_or_default();
     let active_cfg = cfg.active_config_path();
     let active_label = if cfg.llm_home.join("config.custom.yaml").exists() {
         format!("{} (custom override)", active_cfg.display())
@@ -95,6 +135,8 @@ pub fn render(f: &mut Frame, area: Rect, cfg: &AppConfig, state: &SettingsState)
         Row::new(["LLM_HOST", cfg.listen_host.as_str()]),
         Row::new(["LLM_PORT", port_s.as_str()]),
         Row::new(["LLM_NO_KEY", if llm_no_key.is_empty() { "(unset)" } else { &llm_no_key }]),
+        Row::new(["LLM_HF_CLIENT_ID", if llm_hf_cid.is_empty() { "(unset)" } else { &llm_hf_cid }]),
+        Row::new(["LLM_AGENT_SIGN", if llm_agent_sign.is_empty() { "false (opt-in)" } else { &llm_agent_sign }]),
         Row::new(["LLM_TTL", cfg.ttl.as_str()]),
         Row::new(["LLM_CAPTURE_MB", cfg.capture_mb.as_str()]),
         Row::new(["LLM_LOGLEVEL", cfg.log_level.as_str()]),
@@ -116,6 +158,6 @@ pub fn render(f: &mut Frame, area: Rect, cfg: &AppConfig, state: &SettingsState)
                     .borders(Borders::ALL)
                     .border_style(Style::default().fg(MUTED)),
             ),
-        chunks[1],
+        chunks[2],
     );
 }

@@ -143,13 +143,13 @@ Jump straight to any tab with `llm tui --tab dashboard|models|chat|logs|analyze|
 | Tab | View | Key Highlights |
 | --- | --- | --- |
 | `1` | **Dashboard** | Status card, warnings strip, live GPU/RAM/Disk gauges, loaded model telemetry & VRAM headroom, Start/Stop/Install/Update/Diag (`s`/`S`/`x`/`I`/`u`/`d`/`l`/`r`) |
-| `2` | **Models** | `Installed` (`d` default, `c` ctx, `v` missing `mmproj`), `Catalog` (`/` filter, `v` `--vision`, `Enter`/`a` download, `4` `add-4b`), `Cleanup` (read-only + suggested `mv` modal) |
+| `2` | **Models** | `Installed` (`d` default, `c` ctx, `v` missing `mmproj`), `Catalog` (`/` filter, `v` `--vision`, `Enter`/`a` download, `4` `add-4b`), `HuggingFace` (`/` search GGUF, auto-pairs `mmproj` vision files), `Cleanup` (read-only + suggested `mv` modal) |
 | `3` | **Chat** | Streaming chat, model picker (`m`), `:fast` toggle (`t`), collapsible reasoning (`R`), CJK-safe wrapping, `Ctrl+L` reset, `/fast` `/think` `/reset` `/stats` |
 | `4` | **Logs** | `w` live Watch (`p` pause, `Enter` inspect `#ID`), `e` Errors (`W` watch, `+/-` limit), `h` History/Show split pane (`Space` focus, `F` follow, `H` history, `R` reasoning) |
 | `5` | **Analyze/OCR** | Streaming article analysis and OCR forms (`text`/`formula`/`table`/`latex`) with column split, crop, repeat-loop warnings, and `.tex` export |
 | `6` | **Bench/Eval** | 2-pass speed benchmark + multi-model/pair quality eval runner with `--judge`, `--fast`, `--no-run`, `--step` pause bar, and graceful cancel that still writes `report.html` |
 | `7` | **Settings** | API key status/reveal/on/off/rotate (with confirmations), effective environment/paths table, and config regeneration (`r`) |
-| `8` | **Agent** | Call an MCP site such as [Agent News](https://news.packetwraith.site) as an agent does, and test paying it: x402 over Bitcoin Lightning (test money unless you say mainnet) and plain Lightning invoices with a QR code. Test whether a site recognises your agent by its signature (Web Bot Auth) |
+| `8` | **Agent** | Integrated News Reader (`w` to switch between `Tools` and `News Reader`, auto-tipping via Cashu within guardrails when reading news), plus MCP tool caller, x402/L402/Cashu NUT-24 payments, QR codes, and Web Bot Auth signatures |
 
 Global keys in `NORMAL` mode: `1`–`8` jump to tab · `Tab` / `Shift+Tab` cycle tabs · `?` help modal · `q` / `Ctrl+C` quit. Inside text inputs and the Chat composer, `EDIT` mode isolates all keys; press `Esc` to return to `NORMAL` mode (or cancel an active stream). See [HOWTO.md](HOWTO.md#9-tui-keybind-cheat-sheet) for the full cheat sheet.
 
@@ -186,10 +186,12 @@ llm diag                     # inspect recent ggml-org/llama.cpp Linux release a
 llm agent tools              # list an MCP site's tools and prices (default: Agent News)
 llm agent call TOOL [JSON]   # call one; if it costs money, show the terms and ask before paying
 llm agent tip [SATS]         # thank Agent News with a small x402 tip
-llm agent identity new       # make a signing key, and publish its public half to a GitHub gist if you say yes
-llm agent identity publish|sign-out|show|address URL
+llm agent identity new       # make a signing key (standalone or GitHub-linked)
+llm agent identity publish|disable|sign-out|show|address URL
 llm agent identity check [--bad-signature] # does the site recognise this agent?
-llm agent --sign tip         # any call can be signed
+llm agent --sign|--no-sign tip # override LLM_AGENT_SIGN per call
+llm hf login [--token TOKEN] # sign in to Hugging Face (OAuth Device Flow or token)
+llm hf status|logout         # show or remove Hugging Face token (~/llm/hf-token.json)
 llm tui [--tab TAB]          # full-screen interactive Ratatui dashboard covering all commands
 ```
 
@@ -212,7 +214,20 @@ llm tui [--tab TAB]          # full-screen interactive Ratatui dashboard coverin
 | `LLM_AGENT_SITE` | `https://news.packetwraith.site/mcp` | MCP address that `llm agent` and the Agent tab call. |
 | `LLM_PAY_NETWORK` | `testnet3` | Where x402 payments are made: `testnet3` (test money) or `mainnet` (real bitcoin). |
 | `LLM_GITHUB_CLIENT_ID` | unset | Public client ID of the OAuth app used to publish the agent's key to a gist. Unset: the `gh` command's sign-in. |
+| `LLM_AGENT_SIGN` | `false` | Opt-in persistent toggle for Web Bot Auth request signing (`--sign` / `--no-sign` overrides per call). |
+| `LLM_HF_CLIENT_ID` | unset | Optional override client ID; when unset, `llm hf login` auto-registers via RFC 7591 (`~/llm/hf-client.json`). |
+| `HF_TOKEN` | unset | Optional Hugging Face token fallback (after `~/llm/hf-token.json`, before `~/.cache/huggingface/token`). |
 | `LLM_PAY_COMMAND` | unset | Your wallet's command that pays a Lightning invoice and prints the preimage; `{invoice}` marks where the invoice goes. Unset: pay by hand with a QR code. |
+| `LLM_CASHU_COMMAND` | unset | External command that mints/splits a Cashu token (`cashuA`/`cashuB`) to stdout (`{mint}`, `{amount}`, `{unit}`, `{request}`). |
+| `LLM_CASHU_BALANCE_COMMAND` | unset | Optional read-only command printing current Cashu wallet balance in sats to stdout for TUI/metrics observability. |
+| `LLM_AUTO_PAY_402` | `false` | Opt-in: auto-pay mandatory HTTP `402` challenges within guardrails and retry at most once (never double-pays on `5xx`). |
+| `LLM_AUTO_TIP` | `false` | Opt-in: automatically send voluntary Cashu tips on `200 OK` + `X-Payment-Tip: optional` responses without prompting. |
+| `LLM_MAX_SATS_PER_REQUEST` | `5` | Maximum satoshis allowed per single autonomous payment or tip. |
+| `LLM_MAX_SATS_PER_SESSION` | `100` | Maximum satoshis allowed per session. |
+| `LLM_MAX_SATS_PER_DAY` | `500` | Maximum satoshis allowed per UTC day (persisted in `$LLM_HOME/agent-spend.json`). |
+| `LLM_ALLOWED_MINTS` | unset | Comma-separated Cashu mint URL allowlist; any unlisted mint is refused. |
+| `LLM_ALLOWED_HOSTS` | `LLM_AGENT_SITE` host | Comma-separated host allowlist for autonomous payments. |
+| `LLM_AGENT_METRICS_ADDR` | unset | Optional listen address (e.g. `127.0.0.1:9932`) exposing Prometheus `/metrics` for agent spend. |
 
 </details>
 
@@ -231,8 +246,8 @@ llm tui [--tab TAB]          # full-screen interactive Ratatui dashboard coverin
 
 - **Eval sandbox:** `llm eval` runs model-generated Python locally via `python3 -I` with basic Unix `rlimit` bounds (10 s CPU, 1 GB address space, 1 MB file size) and a 15 s wall-clock timeout — not a full container or VM sandbox. Pass `--no-run` (or toggle `N` in the TUI) for untrusted outputs.
 - **Hand-tuning:** Copy `~/llm/config.yaml` to `~/llm/config.custom.yaml` to keep manual overrides; `config.custom.yaml` is never overwritten.
-- **Secrets:** Never commit `~/llm/api-key`, `~/llm/agent-key.json`, `~/llm/github-token.json`, `~/llm/config.yaml`, or `~/llm/evals/`.
-- **Payments:** the app holds no money and no wallet key. It runs your `LLM_PAY_COMMAND` only after you press `y` on the amount, the network and the receiver. Use a separate wallet with little in it. The agent's private signing key stays in `~/llm/agent-key.json` (`0600`) and is never shown or uploaded. A GitHub sign-in is kept in `~/llm/github-token.json` (`0600`) until `llm agent identity sign-out`.
+- **Secrets:** Never commit `~/llm/api-key`, `~/llm/agent-key.json`, `~/llm/github-token.json`, `~/llm/hf-token.json`, `~/llm/config.yaml`, or `~/llm/evals/`.
+- **Payments:** the app holds no money and no wallet key. It runs your `LLM_PAY_COMMAND` or `LLM_CASHU_COMMAND` only after you press `y` on the amount, the network and the receiver — or when you explicitly opt into autonomous mode (`LLM_AUTO_PAY_402` / `LLM_AUTO_TIP` / `--auto-pay-402` / `--auto-tip`) subject to strict per-request, per-session, per-day, mint, and host guardrails. All autonomous decisions are appended (with tokens/preimages/keys redacted) to `~/llm/agent-payments.jsonl`. Use a separate wallet with little in it. The agent's private signing key stays in `~/llm/agent-key.json` (`0600`) and is never shown or uploaded. A GitHub sign-in is kept in `~/llm/github-token.json` (`0600`) until `llm agent identity sign-out`.
 - **Read-only cleanup:** `llm cleanup` (and the TUI Cleanup view) never deletes files automatically.
 
 ## Documentation

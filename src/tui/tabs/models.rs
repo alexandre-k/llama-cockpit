@@ -1,4 +1,5 @@
 use crate::config::{InstalledModelRow, CATALOG};
+use crate::install::{HfRepo, HfRepoFiles};
 use crate::orphans::{fmt_gb, CleanupReport};
 use crate::tui::app::DownloadProgress;
 use crate::tui::text::{truncate_display, TextInput};
@@ -13,6 +14,7 @@ use ratatui::Frame;
 pub enum ModelsSubView {
     Installed,
     Catalog,
+    HuggingFace,
     Cleanup,
 }
 
@@ -20,7 +22,8 @@ impl ModelsSubView {
     pub fn next(self) -> Self {
         match self {
             Self::Installed => Self::Catalog,
-            Self::Catalog => Self::Cleanup,
+            Self::Catalog => Self::HuggingFace,
+            Self::HuggingFace => Self::Cleanup,
             Self::Cleanup => Self::Installed,
         }
     }
@@ -28,7 +31,8 @@ impl ModelsSubView {
         match self {
             Self::Installed => Self::Cleanup,
             Self::Catalog => Self::Installed,
-            Self::Cleanup => Self::Catalog,
+            Self::HuggingFace => Self::Catalog,
+            Self::Cleanup => Self::HuggingFace,
         }
     }
 }
@@ -47,6 +51,14 @@ pub struct ModelsState {
     pub job_running: bool,
     pub job_status: String,
     pub job_progress: Option<DownloadProgress>,
+    pub hf_query: TextInput,
+    pub hf_searching: bool,
+    pub hf_repos: Vec<HfRepo>,
+    pub hf_repo_sel: usize,
+    pub hf_files: Option<HfRepoFiles>,
+    pub hf_file_sel: usize,
+    pub hf_focus_files: bool,
+    pub hf_error: Option<String>,
 }
 
 impl Default for ModelsState {
@@ -65,6 +77,14 @@ impl Default for ModelsState {
             job_running: false,
             job_status: String::new(),
             job_progress: None,
+            hf_query: TextInput::default(),
+            hf_searching: false,
+            hf_repos: Vec::new(),
+            hf_repo_sel: 0,
+            hf_files: None,
+            hf_file_sel: 0,
+            hf_focus_files: false,
+            hf_error: None,
         }
     }
 }
@@ -104,6 +124,7 @@ pub fn render(f: &mut Frame, area: Rect, state: &ModelsState, spinner: char) {
     match state.sub_view {
         ModelsSubView::Installed => render_installed(f, chunks[1], state),
         ModelsSubView::Catalog => render_catalog(f, chunks[1], state),
+        ModelsSubView::HuggingFace => render_huggingface(f, chunks[1], state, spinner),
         ModelsSubView::Cleanup => render_cleanup(f, chunks[1], state),
     }
     if show_job {
@@ -125,6 +146,7 @@ fn render_subview_bar(f: &mut Frame, area: Rect, state: &ModelsState) {
     let line = Line::from(vec![
         item(&format!("Installed ({})", state.installed.len()), state.sub_view == ModelsSubView::Installed),
         item(&format!("Catalog ({})", CATALOG.len()), state.sub_view == ModelsSubView::Catalog),
+        item("HuggingFace", state.sub_view == ModelsSubView::HuggingFace),
         item("Cleanup (read-only)", state.sub_view == ModelsSubView::Cleanup),
         Span::styled("  h/l or ←/→ switch", Style::default().fg(MUTED)),
     ]);
@@ -399,6 +421,173 @@ fn render_cleanup(f: &mut Frame, area: Rect, state: &ModelsState) {
             .scroll((state.cleanup_scroll, 0)),
         area,
     );
+}
+
+fn render_huggingface(f: &mut Frame, area: Rect, state: &ModelsState, spinner: char) {
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(3), Constraint::Min(5)])
+        .split(area);
+
+    let search_border = if state.filtering { ACCENT } else { MUTED };
+    let search_status = if state.hf_searching {
+        format!("  {spinner} searching...")
+    } else if let Some(err) = &state.hf_error {
+        format!("  {err}")
+    } else {
+        "  Enter: search · Space: repos/files · Enter/a: download (+ auto mmproj)".to_string()
+    };
+    let search_line = Line::from(vec![
+        Span::styled(" / ", Style::default().fg(if state.filtering { ACCENT } else { MUTED })),
+        Span::raw(state.hf_query.value()),
+        if state.filtering {
+            Span::styled("▏", Style::default().fg(ACCENT))
+        } else {
+            Span::raw("")
+        },
+        Span::styled(
+            search_status,
+            Style::default().fg(if state.hf_error.is_some() { ERR } else { MUTED }),
+        ),
+    ]);
+    f.render_widget(
+        Paragraph::new(search_line).block(
+            Block::default()
+                .title(" Hugging Face GGUF Search (/ to search) ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(search_border)),
+        ),
+        chunks[0],
+    );
+
+    let cols = if chunks[1].width >= 96 {
+        Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(48), Constraint::Percentage(52)])
+            .split(chunks[1])
+    } else {
+        Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Percentage(50), Constraint::Percentage(50)])
+            .split(chunks[1])
+    };
+
+    let repo_border = if !state.hf_focus_files { ACCENT } else { MUTED };
+    if state.hf_repos.is_empty() {
+        f.render_widget(
+            Paragraph::new(" Press / and type a model name (e.g. qwen3.5, gemma-4, mistral) then Enter.")
+                .block(
+                    Block::default()
+                        .title(" Repositories ")
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(repo_border)),
+                )
+                .style(Style::default().fg(MUTED)),
+            cols[0],
+        );
+    } else {
+        let header = Row::new(["REPO", "DL", "VIS"])
+            .style(Style::default().fg(MUTED).add_modifier(Modifier::BOLD));
+        let repo_w = cols[0].width.saturating_sub(18) as usize;
+        let rows: Vec<Row> = state
+            .hf_repos
+            .iter()
+            .map(|r| {
+                let dl = if r.downloads >= 1_000_000 {
+                    format!("{:.1}M", r.downloads as f64 / 1e6)
+                } else if r.downloads >= 1_000 {
+                    format!("{}K", r.downloads / 1_000)
+                } else {
+                    r.downloads.to_string()
+                };
+                Row::new([
+                    truncate_display(&r.id, repo_w.max(12)),
+                    dl,
+                    if r.has_vision_tag { "vis" } else { "-" }.to_string(),
+                ])
+            })
+            .collect();
+        let table = Table::new(
+            rows,
+            [Constraint::Min(12), Constraint::Length(7), Constraint::Length(4)],
+        )
+        .header(header)
+        .block(
+            Block::default()
+                .title(" Repositories (Enter: load files) ")
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(repo_border)),
+        )
+        .row_highlight_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
+        .highlight_symbol("▸ ");
+        let mut ts = TableState::default();
+        ts.select(Some(state.hf_repo_sel.min(state.hf_repos.len() - 1)));
+        f.render_stateful_widget(table, cols[0], &mut ts);
+    }
+
+    let file_border = if state.hf_focus_files { ACCENT } else { MUTED };
+    let Some(files) = &state.hf_files else {
+        f.render_widget(
+            Paragraph::new(" Select a repository and press Enter to list GGUF & vision (mmproj) files.")
+                .block(
+                    Block::default()
+                        .title(" GGUF Files ")
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(file_border)),
+                )
+                .style(Style::default().fg(MUTED)),
+            cols[1],
+        );
+        return;
+    };
+
+    let vis_note = match &files.best_mmproj {
+        Some(m) => format!(" · Auto-vision: {}", m.path.rsplit('/').next().unwrap_or(&m.path)),
+        None => String::new(),
+    };
+    let file_title = format!(" GGUF Files{} ", truncate_display(&vis_note, 38));
+    if files.ggufs.is_empty() {
+        f.render_widget(
+            Paragraph::new(" No .gguf files found in this repo.")
+                .block(
+                    Block::default()
+                        .title(file_title)
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(file_border)),
+                )
+                .style(Style::default().fg(MUTED)),
+            cols[1],
+        );
+        return;
+    }
+
+    let header = Row::new(["FILE", "SIZE"])
+        .style(Style::default().fg(MUTED).add_modifier(Modifier::BOLD));
+    let file_w = cols[1].width.saturating_sub(14) as usize;
+    let rows: Vec<Row> = files
+        .ggufs
+        .iter()
+        .map(|f_item| {
+            let base = f_item.path.rsplit('/').next().unwrap_or(&f_item.path);
+            Row::new([
+                truncate_display(base, file_w.max(12)),
+                fmt_gb(f_item.size_bytes),
+            ])
+        })
+        .collect();
+    let table = Table::new(rows, [Constraint::Min(12), Constraint::Length(8)])
+        .header(header)
+        .block(
+            Block::default()
+                .title(file_title)
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(file_border)),
+        )
+        .row_highlight_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
+        .highlight_symbol("▸ ");
+    let mut ts = TableState::default();
+    ts.select(Some(state.hf_file_sel.min(files.ggufs.len() - 1)));
+    f.render_stateful_widget(table, cols[1], &mut ts);
 }
 
 fn render_job_strip(f: &mut Frame, area: Rect, state: &ModelsState, spinner: char) {

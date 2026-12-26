@@ -6,6 +6,7 @@ mod config;
 mod eval;
 mod explain;
 mod github;
+mod hf;
 mod identity;
 mod install;
 mod monitor;
@@ -171,6 +172,9 @@ enum Commands {
         /// Sign the calls as this agent (see `llm agent identity`)
         #[arg(long, global = true)]
         sign: bool,
+        /// Do not sign calls even if LLM_AGENT_SIGN=true
+        #[arg(long = "no-sign", global = true)]
+        no_sign: bool,
         /// Sign them wrongly on purpose, to see the site refuse it
         #[arg(long = "bad-signature", global = true)]
         bad_signature: bool,
@@ -182,10 +186,70 @@ enum Commands {
         /// Jump straight to a tab (dashboard, models, chat, logs, analyze, bench, settings, agent)
         #[arg(long)]
         tab: Option<String>,
+        #[command(flatten)]
+        auto: AgentAutoArgs,
     },
     /// Interactive multi-protocol HTTP 402 ("Payment Required") TUI client
     #[command(visible_aliases = ["402", "pay"])]
     Pay402(pay402::Pay402Args),
+    /// Authenticate with Hugging Face for gated/private model downloads
+    Hf {
+        #[command(subcommand)]
+        what: HfCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum HfCommands {
+    /// Sign in to Hugging Face (OAuth Device Flow via LLM_HF_CLIENT_ID, or --token)
+    Login {
+        /// Optional Hugging Face access token (fallback when LLM_HF_CLIENT_ID is unset)
+        #[arg(long)]
+        token: Option<String>,
+    },
+    /// Show current Hugging Face authentication status
+    Status,
+    /// Remove stored Hugging Face token from ~/llm/hf-token.json
+    Logout,
+}
+
+#[derive(clap::Args, Clone, Debug, Default)]
+struct AgentAutoArgs {
+    /// Auto-pay mandatory HTTP 402 challenges within guardrails (env: LLM_AUTO_PAY_402)
+    #[arg(long = "auto-pay-402")]
+    auto_pay_402: bool,
+    /// Auto-tip voluntary X-Payment-Tip: optional offers via Cashu (env: LLM_AUTO_TIP)
+    #[arg(long = "auto-tip")]
+    auto_tip: bool,
+    /// Max satoshis per request (env: LLM_MAX_SATS_PER_REQUEST, default 5)
+    #[arg(long = "max-sats-per-request")]
+    max_sats_per_request: Option<u64>,
+    /// Max satoshis per session (env: LLM_MAX_SATS_PER_SESSION, default 100)
+    #[arg(long = "max-sats-per-session")]
+    max_sats_per_session: Option<u64>,
+    /// Max satoshis per UTC day (env: LLM_MAX_SATS_PER_DAY, default 500)
+    #[arg(long = "max-sats-per-day")]
+    max_sats_per_day: Option<u64>,
+    /// Comma-separated allowed Cashu mint URLs (env: LLM_ALLOWED_MINTS)
+    #[arg(long = "allowed-mints")]
+    allowed_mints: Option<String>,
+    /// Comma-separated allowed hosts (env: LLM_ALLOWED_HOSTS)
+    #[arg(long = "allowed-hosts")]
+    allowed_hosts: Option<String>,
+}
+
+impl AgentAutoArgs {
+    fn apply(&self, g: &mut agent::guardrails::Guardrails) {
+        g.apply_overrides(
+            self.auto_pay_402,
+            self.auto_tip,
+            self.max_sats_per_request,
+            self.max_sats_per_session,
+            self.max_sats_per_day,
+            self.allowed_mints.as_deref(),
+            self.allowed_hosts.as_deref(),
+        );
+    }
 }
 
 #[derive(Subcommand)]
@@ -198,6 +262,8 @@ enum AgentCommands {
         /// The tool's arguments, as a JSON object
         #[arg(default_value = "{}")]
         args: String,
+        #[command(flatten)]
+        auto: AgentAutoArgs,
     },
     /// Thank Agent News with a small tip over x402
     Tip {
@@ -225,6 +291,8 @@ enum IdentityCommands {
     Address { url: String },
     /// Sign a harmless call and show who the site says is calling (with --bad-signature: a wrong one)
     Check,
+    /// Disable/unlink agent identity (return to anonymous mode)
+    Disable,
 }
 
 #[tokio::main]
@@ -276,7 +344,7 @@ async fn run() -> anyhow::Result<()> {
         Commands::Errors { last, watch } => watch::cmd_errors(&api, last, watch).await,
         Commands::Status => install::cmd_status(&cfg),
         Commands::Diag => install::cmd_diag().await,
-        Commands::Agent { site, network, sign, bad_signature, what } => {
+        Commands::Agent { site, network, sign, no_sign, bad_signature, what } => {
             let mut set = agent::Settings::load()?;
             if let Some(s) = site {
                 set.site = s;
@@ -284,9 +352,16 @@ async fn run() -> anyhow::Result<()> {
             if let Some(n) = network {
                 set.network = agent::parse_network(&n)?;
             }
-            let signer = || {
-                identity::Signer::load(&cfg, if bad_signature { Signing::Bad } else if sign { Signing::On } else { Signing::Off })
+            let signing = if bad_signature {
+                Signing::Bad
+            } else if no_sign {
+                Signing::Off
+            } else if sign {
+                Signing::On
+            } else {
+                Signing::from_env()
             };
+            let signer = || identity::Signer::load(&cfg, signing);
             match what {
                 AgentCommands::Identity { what } => match what {
                     IdentityCommands::New => identity::cmd_new(&cfg).await,
@@ -295,16 +370,29 @@ async fn run() -> anyhow::Result<()> {
                     IdentityCommands::Show => identity::cmd_show(&cfg),
                     IdentityCommands::Address { url } => identity::cmd_address(&cfg, &url),
                     IdentityCommands::Check => identity::cmd_check(&cfg, &set.site, bad_signature).await,
+                    IdentityCommands::Disable => identity::cmd_disable(&cfg),
                 },
                 AgentCommands::Tools => agent::cmd_tools(&set.site, signer()?).await,
-                AgentCommands::Call { tool, args } => agent::cmd_call(&set, signer()?, &tool, &args).await,
+                AgentCommands::Call { tool, args, auto } => {
+                    auto.apply(&mut set.guardrails);
+                    agent::cmd_call(&set, signer()?, &cfg.llm_home, &tool, &args).await
+                }
                 AgentCommands::Tip { sats } => {
                     let args = sats.map_or("{}".into(), |n| format!("{{\"amount_sats\": {n}}}"));
-                    agent::cmd_call(&set, signer()?, "tip", &args).await
+                    agent::cmd_call(&set, signer()?, &cfg.llm_home, "tip", &args).await
                 }
             }
         }
-        Commands::Tui { tab } => tui::run_tui(cfg, api, tab.as_deref()).await,
+        Commands::Tui { tab, auto } => {
+            let mut agent_set = agent::Settings::load()?;
+            auto.apply(&mut agent_set.guardrails);
+            tui::run_tui(cfg, api, tab.as_deref(), agent_set).await
+        }
         Commands::Pay402(args) => pay402::run_tui(args).await,
+        Commands::Hf { what } => match what {
+            HfCommands::Login { token } => hf::cmd_login(&cfg, token.as_deref()).await,
+            HfCommands::Status => hf::cmd_status(&cfg),
+            HfCommands::Logout => hf::cmd_logout(&cfg),
+        },
     }
 }

@@ -174,7 +174,7 @@ fn render_bottom_bar(f: &mut Frame, area: Rect, app: &App) {
             Tab::AnalyzeOcr => "a:analyze o:ocr j/k:field Enter/i:edit Space:cycle m:model R:run Esc:cancel ?:help q:quit",
             Tab::BenchEval => "b:bench e:eval m:model r:run s:suite J:judge f:fast N:no-run S:step Esc:stop ?:help q:quit",
             Tab::Settings => "v:reveal o:on f:off n:new r:regen-config ?:help q:quit",
-            Tab::Agent => "r:load e:args Enter:call p:pay Q:QR i:preimage n:net s:sign ?:help q:quit",
+            Tab::Agent => "w:news/tools r:load e:args Enter:call p:pay Q:QR n:net s:sign ?:help q:quit",
         },
     };
 

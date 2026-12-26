@@ -161,7 +161,12 @@ impl InputReader {
     }
 }
 
-pub async fn run_tui(cfg: AppConfig, api: ApiClient, tab_opt: Option<&str>) -> Result<()> {
+pub async fn run_tui(
+    cfg: AppConfig,
+    api: ApiClient,
+    tab_opt: Option<&str>,
+    agent_set: crate::agent::Settings,
+) -> Result<()> {
     let initial_tab = match tab_opt {
         Some(name) => Tab::from_str_name(name).ok_or_else(|| {
             anyhow::anyhow!(
@@ -183,6 +188,14 @@ pub async fn run_tui(cfg: AppConfig, api: ApiClient, tab_opt: Option<&str>) -> R
     let mut input = InputReader::spawn(event_tx.clone());
 
     let mut app = App::new(cfg.clone(), api.clone(), event_tx.clone(), initial_tab);
+    app.agent.apply_settings(agent_set, &cfg.llm_home);
+    if let Some(addr) = app.agent.settings.metrics_addr.clone() {
+        let m = Arc::new(crate::agent::metrics::AgentMetrics::new());
+        app.agent.metrics = Some(m.clone());
+        tokio::spawn(async move {
+            let _ = crate::agent::metrics::spawn_metrics_server(&addr, m).await;
+        });
+    }
     app.trigger_initial_loads();
 
     // Background monitor collector (2s refresh)

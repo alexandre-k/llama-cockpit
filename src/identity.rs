@@ -39,6 +39,18 @@ pub enum Signing {
 }
 
 impl Signing {
+    pub fn from_env() -> Self {
+        let on = std::env::var("LLM_AGENT_SIGN")
+            .ok()
+            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+            .unwrap_or(false);
+        if on {
+            Self::On
+        } else {
+            Self::Off
+        }
+    }
+
     pub fn next(self) -> Self {
         match self {
             Signing::Off => Signing::On,
@@ -66,6 +78,51 @@ pub fn public_path(cfg: &AppConfig) -> PathBuf {
 
 fn address_path(cfg: &AppConfig) -> PathBuf {
     cfg.llm_home.join("agent-address")
+}
+
+/// Human-readable identity status for Tab 8 (`Agent`) and `llm agent identity show`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IdentityStatus {
+    Disabled,
+    Local { url: String },
+    GitHub { user: String, url: String },
+}
+
+impl IdentityStatus {
+    pub fn label(&self) -> String {
+        match self {
+            Self::Disabled => "Disabled (anonymous)".into(),
+            Self::Local { .. } => "Active (local key + custom URL)".into(),
+            Self::GitHub { user, .. } => format!("Active (linked to GitHub @{user})"),
+        }
+    }
+}
+
+pub fn status(cfg: &AppConfig) -> IdentityStatus {
+    let Some(url) = address(cfg).filter(|_| exists(cfg)) else {
+        return IdentityStatus::Disabled;
+    };
+    if crate::github::is_published(cfg) {
+        if let Some(user) = Url::parse(&url)
+            .ok()
+            .and_then(|u| u.path_segments().and_then(|mut s| s.next().map(String::from)))
+        {
+            return IdentityStatus::GitHub { user, url };
+        }
+    }
+    IdentityStatus::Local { url }
+}
+
+/// Disable/unlink agent identity without deleting the local keypair.
+pub fn disable(cfg: &AppConfig) -> Result<()> {
+    for p in [address_path(cfg), cfg.llm_home.join("agent-gist.json")] {
+        match fs::remove_file(&p) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    Ok(())
 }
 
 pub fn exists(cfg: &AppConfig) -> bool {
@@ -263,7 +320,7 @@ pub fn next_steps(cfg: &AppConfig) -> String {
 
 pub async fn cmd_new(cfg: &AppConfig) -> Result<()> {
     if exists(cfg) {
-        let too = if crate::github::is_published(cfg) { " Your gist gets the new one." } else { "" };
+        let too = if crate::github::is_published(cfg) { " Your gist gets the new one if you re-publish." } else { "" };
         let typed = crate::agent::ask_line(&format!("There is an agent key already. Replace it? Sites stop knowing the old one.{too} [y/N] "))?;
         if !matches!(typed.as_str(), "y" | "Y" | "yes") {
             println!("Kept.");
@@ -272,16 +329,28 @@ pub async fn cmd_new(cfg: &AppConfig) -> Result<()> {
     }
     let keyid = create(cfg)?;
     say(&format!("New agent key {keyid}"));
-    crate::github::cmd_publish(cfg).await
+    println!("Next (choose one):");
+    println!("  - Standalone URL: llm agent identity address https://<domain>/.well-known/http-message-signatures-directory");
+    println!("  - GitHub Gist:    llm agent identity publish");
+    Ok(())
 }
 
 pub fn cmd_show(cfg: &AppConfig) -> Result<()> {
+    let st = status(cfg);
+    println!("Status:      {}", st.label());
     if !exists(cfg) {
-        bail!("There is no agent key yet. Make one with: llm agent identity new");
+        println!("Key:         (none — run `llm agent identity new` to opt in)");
+        return Ok(());
     }
-    println!("Address:     {}", address(cfg).unwrap_or_else(|| "(not published: llm agent identity publish)".into()));
+    println!("Address:     {}", address(cfg).unwrap_or_else(|| "(not set: use `address URL` or `publish`)".into()));
     println!("Public file: {}", public_path(cfg).display());
     print!("{}", fs::read_to_string(public_path(cfg)).unwrap_or_default());
+    Ok(())
+}
+
+pub fn cmd_disable(cfg: &AppConfig) -> Result<()> {
+    disable(cfg)?;
+    say("Agent identity disabled (anonymous).");
     Ok(())
 }
 

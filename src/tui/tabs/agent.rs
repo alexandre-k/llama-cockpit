@@ -1,5 +1,7 @@
-use crate::agent::{self, Ask, Client, Order, Proof, Reply, Settings, Tool};
-use crate::identity::Signing;
+use crate::agent::guardrails::SpendTracker;
+use crate::agent::metrics::AgentMetrics;
+use crate::agent::{self, Ask, AutoDecision, Client, NewsItem, Order, Proof, Reply, Settings, Tool};
+use crate::identity::{self, IdentityStatus, Signing};
 use crate::tui::text::{truncate_display, wrap_text, TextInput};
 use crate::tui::ui::{ACCENT, ERR, FG, MUTED, OK, WARN};
 use mcp_open_access::x402_lightning::Network;
@@ -8,6 +10,15 @@ use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph};
 use ratatui::Frame;
+use std::path::Path;
+use std::sync::Arc;
+
+/// Active sub-view in Tab 8 (`Agent`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentView {
+    Tools,
+    News,
+}
 
 /// The text being edited.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +53,17 @@ pub struct AgentState {
     pub paid: Option<(Order, Proof)>,
     pub show_qr: bool,
     pub scroll: usize,
+    pub settings: Settings,
+    pub tracker: SpendTracker,
+    pub balance_sats: Option<u64>,
+    pub last_decision: Option<AutoDecision>,
+    pub metrics: Option<Arc<AgentMetrics>>,
+    pub identity_status: IdentityStatus,
+    pub view: AgentView,
+    pub news_items: Vec<NewsItem>,
+    pub news_selected: usize,
+    pub news_article: Option<String>,
+    pub news_scroll: usize,
 }
 
 impl Default for AgentState {
@@ -49,17 +71,29 @@ impl Default for AgentState {
         let (set, error) = match Settings::load() {
             Ok(s) => (s, None),
             // A misspelt network never means real money.
-            Err(e) => (Settings { site: agent::DEFAULT_SITE.into(), network: Network::Testnet3, wallet: None }, Some(e.to_string())),
+            Err(e) => (
+                Settings {
+                    site: agent::DEFAULT_SITE.into(),
+                    network: Network::Testnet3,
+                    wallet: None,
+                    cashu_command: None,
+                    cashu_balance_command: None,
+                    guardrails: agent::guardrails::Guardrails::default(),
+                    metrics_addr: None,
+                },
+                Some(e.to_string()),
+            ),
         };
+        let home = dirs::home_dir().unwrap_or_default().join("llm");
         Self {
-            site: TextInput::new(set.site),
+            site: TextInput::new(set.site.clone()),
             args: TextInput::new("{}"),
             preimage: TextInput::default(),
             address: TextInput::default(),
-            signing: Signing::Off,
+            signing: Signing::from_env(),
             field: AgentField::Args,
             network: set.network,
-            wallet: set.wallet,
+            wallet: set.wallet.clone(),
             client: None,
             tools: Vec::new(),
             selected: 0,
@@ -71,11 +105,34 @@ impl Default for AgentState {
             paid: None,
             show_qr: false,
             scroll: 0,
+            settings: set,
+            tracker: SpendTracker::load(&home),
+            balance_sats: None,
+            last_decision: None,
+            metrics: None,
+            identity_status: IdentityStatus::Disabled,
+            view: AgentView::Tools,
+            news_items: Vec::new(),
+            news_selected: 0,
+            news_article: None,
+            news_scroll: 0,
         }
     }
 }
 
 impl AgentState {
+    pub fn apply_settings(&mut self, set: Settings, llm_home: &Path) {
+        self.site.set_value(set.site.clone());
+        self.network = set.network;
+        self.wallet = set.wallet.clone();
+        self.settings = set;
+        self.tracker = SpendTracker::load(llm_home);
+        let cfg = crate::config::AppConfig::load().ok();
+        if let Some(c) = cfg {
+            self.identity_status = identity::status(&c);
+        }
+    }
+
     pub fn tool(&self) -> Option<&Tool> {
         self.tools.get(self.selected)
     }
@@ -108,7 +165,7 @@ impl AgentState {
         match self.reply.as_ref()?.ask.as_ref()? {
             Ask::X402(o) => Some(&o.quote.invoice),
             Ask::Bill(b) => Some(&b.invoice),
-            Ask::Refused(_) => None,
+            Ask::Http402(_) | Ask::Refused(_) => None,
         }
     }
 }
@@ -123,16 +180,102 @@ fn money_color(n: Network) -> Color {
 pub fn render(f: &mut Frame, area: Rect, state: &AgentState, editing: bool, spinner: char) {
     let rows = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(2), Constraint::Length(9), Constraint::Min(5)])
+        .constraints([Constraint::Length(1), Constraint::Length(3), Constraint::Length(9), Constraint::Min(5)])
         .split(area);
+    render_view_bar(f, rows[0], state);
+    render_header(f, rows[1], state, editing, spinner);
+    if state.view == AgentView::News {
+        render_news(f, Rect::new(rows[2].x, rows[2].y, rows[2].width, rows[2].height + rows[3].height), state);
+        return;
+    }
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(45), Constraint::Percentage(55)])
-        .split(rows[1]);
-    render_header(f, rows[0], state, editing, spinner);
+        .split(rows[2]);
     render_tools(f, cols[0], state);
     render_request(f, cols[1], state, editing);
-    render_answer(f, rows[2], state, editing);
+    render_answer(f, rows[3], state, editing);
+}
+
+fn render_view_bar(f: &mut Frame, area: Rect, state: &AgentState) {
+    let item = |label: &str, active: bool| {
+        if active {
+            Span::styled(format!(" [{label}] "), Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
+        } else {
+            Span::styled(format!("  {label}  "), Style::default().fg(MUTED))
+        }
+    };
+    let line = Line::from(vec![
+        item("Tools", state.view == AgentView::Tools),
+        item("News Reader (auto-tip)", state.view == AgentView::News),
+        Span::styled("  w: switch view", Style::default().fg(MUTED)),
+    ]);
+    f.render_widget(Paragraph::new(line), area);
+}
+
+fn render_news(f: &mut Frame, area: Rect, state: &AgentState) {
+    let cols = if area.width >= 96 {
+        Layout::default()
+            .direction(Direction::Horizontal)
+            .constraints([Constraint::Percentage(45), Constraint::Percentage(55)])
+            .split(area)
+    } else {
+        Layout::default()
+            .direction(Direction::Vertical)
+            .constraints([Constraint::Percentage(45), Constraint::Percentage(55)])
+            .split(area)
+    };
+
+    let list_block = panel(" Headlines (r: refresh · Enter: read & auto-tip) ");
+    if state.news_items.is_empty() {
+        let hint = if let Some(err) = &state.error {
+            Line::from(Span::styled(format!(" {err}"), Style::default().fg(ERR)))
+        } else {
+            Line::from(Span::styled(" Press r to load front-page news (auto-tips within guardrails).", Style::default().fg(MUTED)))
+        };
+        f.render_widget(Paragraph::new(hint).block(list_block), cols[0]);
+    } else {
+        let w = cols[0].width.saturating_sub(5) as usize;
+        let items: Vec<ListItem> = state
+            .news_items
+            .iter()
+            .map(|n| ListItem::new(Line::from(truncate_display(&n.title, w.max(10)))))
+            .collect();
+        let list = List::new(items)
+            .block(list_block)
+            .highlight_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
+            .highlight_symbol("▸ ");
+        let mut ls = ListState::default();
+        ls.select(Some(state.news_selected.min(state.news_items.len() - 1)));
+        f.render_stateful_widget(list, cols[0], &mut ls);
+    }
+
+    let reader_block = panel(" Reader (J/K: scroll) ");
+    let inner = reader_block.inner(cols[1]);
+    f.render_widget(reader_block, cols[1]);
+    let mut lines: Vec<Line<'static>> = Vec::new();
+    let width = inner.width.max(10) as usize;
+    if let Some(sel) = state.news_items.get(state.news_selected) {
+        for l in wrap_text(&sel.title, width) {
+            lines.push(Line::from(Span::styled(l, Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))));
+        }
+        if !sel.meta.is_empty() {
+            lines.push(Line::from(Span::styled(sel.meta.clone(), Style::default().fg(MUTED))));
+        }
+        lines.push(Line::from(""));
+    }
+    let body_text = state
+        .news_article
+        .as_deref()
+        .or_else(|| state.news_items.get(state.news_selected).and_then(|n| n.body.as_deref()))
+        .or_else(|| state.reply.as_ref().map(|r| r.text.as_str()))
+        .unwrap_or("Select a story and press Enter to read.");
+    for l in wrap_text(body_text, width) {
+        lines.push(Line::from(Span::styled(l, Style::default().fg(FG))));
+    }
+    let top = state.news_scroll.min(lines.len().saturating_sub(inner.height as usize));
+    let view: Vec<Line> = lines.into_iter().skip(top).take(inner.height as usize).collect();
+    f.render_widget(Paragraph::new(view), inner);
 }
 
 /// A one-line input that keeps the cursor in view.
@@ -157,7 +300,7 @@ fn render_input(f: &mut Frame, area: Rect, label: &str, input: &TextInput, editi
 }
 
 fn render_header(f: &mut Frame, area: Rect, state: &AgentState, editing: bool, spinner: char) {
-    let [site, info] = [0, 1].map(|y| Rect::new(area.x, area.y + y, area.width, 1));
+    let [site, info, auto_bar] = [0, 1, 2].map(|y| Rect::new(area.x, area.y + y, area.width, 1));
     render_input(f, site, " Site:  ", &state.site, editing && state.field == AgentField::Site);
     let bold = Modifier::BOLD;
     let mut spans = vec![
@@ -181,6 +324,42 @@ fn render_header(f: &mut Frame, area: Rect, state: &AgentState, editing: bool, s
         spans.push(Span::styled(wallet, Style::default().fg(MUTED)));
     }
     f.render_widget(Paragraph::new(Line::from(spans)), info);
+
+    let g = &state.settings.guardrails;
+    let tip_badge = if g.auto_tip { "AUTO-TIP ON" } else { "AUTO-TIP OFF" };
+    let p402_badge = if g.auto_pay_402 { "AUTO-402 ON" } else { "AUTO-402 OFF" };
+    let mut auto_spans = vec![
+        Span::styled(" ", Style::default()),
+        Span::styled(tip_badge, Style::default().fg(if g.auto_tip { OK } else { MUTED })),
+        Span::styled(" · ", Style::default().fg(MUTED)),
+        Span::styled(p402_badge, Style::default().fg(if g.auto_pay_402 { OK } else { MUTED })),
+        Span::styled(
+            format!(
+                " · Sess {}/{} · Day {}/{} sats",
+                state.tracker.session_spent_sats(),
+                g.max_sats_per_session,
+                state.tracker.day_spent_sats(),
+                g.max_sats_per_day
+            ),
+            Style::default().fg(FG),
+        ),
+    ];
+    if let Some(bal) = state.balance_sats {
+        auto_spans.push(Span::styled(format!(" · Bal {bal} sats"), Style::default().fg(ACCENT)));
+    }
+    if let Some(dec) = &state.last_decision {
+        let col = if dec.decision == "paid" { OK } else { WARN };
+        auto_spans.push(Span::styled(
+            format!(" · {}", truncate_display(&dec.summary_line(), 42)),
+            Style::default().fg(col),
+        ));
+    } else {
+        auto_spans.push(Span::styled(
+            format!(" · ID: {}", state.identity_status.label()),
+            Style::default().fg(MUTED),
+        ));
+    }
+    f.render_widget(Paragraph::new(Line::from(auto_spans)), auto_bar);
 }
 
 fn panel(title: &str) -> Block<'_> {
@@ -270,6 +449,9 @@ fn answer_lines(state: &AgentState, width: usize) -> Vec<Line<'static>> {
                 ACCENT,
             );
             put(&o.quote.invoice, MUTED);
+        }
+        Some(Ask::Http402(ch)) => {
+            put(&format!("HTTP 402 Payment Required ({} challenge(s)). Enable --auto-pay-402 / LLM_AUTO_PAY_402=true to pay automatically.", ch.len()), WARN);
         }
         Some(Ask::Refused(why)) => put(&format!("The site asks for a payment, and it can't be made: {why}."), ERR),
         Some(Ask::Bill(b)) => {

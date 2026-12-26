@@ -3,7 +3,7 @@ use crate::analyze::AnalyzeEvent;
 use crate::api::{RunStats, StreamEvent};
 use crate::config::InstalledModelRow;
 use crate::eval::{BenchEvent, EvalEvent};
-use crate::install::{DiagRelease, ProgressMsg, StatusSnapshot};
+use crate::install::{DiagRelease, HfRepo, HfRepoFiles, ProgressMsg, StatusSnapshot};
 use crate::monitor::MonitorSnapshot;
 use crate::ocr::OcrEvent;
 use crate::orphans::CleanupReport;
@@ -34,6 +34,8 @@ pub enum AppEvent {
     ModelJobProgress(ProgressMsg),
     ModelJobDone(Result<String, String>),
     CleanupLoaded(CleanupReport),
+    HfSearchLoaded(Result<Vec<HfRepo>, String>),
+    HfFilesLoaded(Result<HfRepoFiles, String>),
 
     // Chat
     ChatStream(StreamEvent),
@@ -59,4 +61,8 @@ pub enum AppEvent {
 
     // Agent
     Agent(AgentEvent),
+
+    // Hugging Face OAuth (Settings tab)
+    HfDeviceCode { code: String, uri: String },
+    HfAuthDone(Result<String, String>),
 }

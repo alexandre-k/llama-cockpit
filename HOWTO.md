@@ -86,6 +86,17 @@ llm cleanup                     # read-only report of broken/duplicate/orphan fi
 
 Adding `--vision` to an already-installed catalog model downloads only the missing `mmproj` file.
 
+### Hugging Face Authentication (Gated / Private Models)
+
+For gated or rate-limited Hugging Face downloads, authenticate with **zero setup** (no client ID needed):
+
+1. Run `llm hf login` (or press `H` in **Tab 7: Settings**).
+   - Locally with a browser: automatically registers a public client via RFC 7591 (`~/.well-known/openid-configuration` → `/oauth/register`, cached in `~/llm/hf-client.json`) and completes Authorization Code + PKCE on a loopback `127.0.0.1` callback.
+   - Headless/SSH (or with `LLM_HF_CLIENT_ID` set): uses OAuth Device Code flow (`/oauth/device`).
+2. Fallback order if `~/llm/hf-token.json` (`0600`) is absent: `HF_TOKEN` env var → `$HF_HOME/token` / `~/.cache/huggingface/token` → unauthenticated. Manual fallback: `llm hf login --token hf_...`.
+
+`Authorization: Bearer` is sent only to `huggingface.co`, `*.huggingface.co`, and `hf.co`—never forwarded to CDN redirects (`xethub.hf.co`, S3 presigned URLs).
+
 ### Hand-Tuning `config.yaml`
 
 `~/llm/config.yaml` is regenerated on every `llm start`, `llm models`, `llm ctx`, `llm key`, or TUI rescan. To keep manual edits:
@@ -206,6 +217,20 @@ Use a wallet of its own with little in it. If the wallet says nothing, look ther
 
 **What is checked before you are asked:** the invoice's signature, amount, network, receiver and expiry, and that it was made for this very call at this address.
 
+**Autonomous Cashu NUT-24 & 402 Guardrails (Opt-In):**
+Set `LLM_CASHU_COMMAND` to delegate Cashu token creation without storing keys in `llama-cockpit` (supports `{mint}`, `{amount}`, `{unit}`, `{request}`):
+
+```bash
+export LLM_CASHU_COMMAND='cdk-cli send --mint {mint} --amount {amount} --unit {unit}'
+export LLM_CASHU_BALANCE_COMMAND='cdk-cli balance'
+export LLM_ALLOWED_MINTS='https://mint.minibits.cash/Bitcoin'
+export LLM_AUTO_TIP=true
+export LLM_AUTO_PAY_402=true
+llm agent call front_page --auto-tip
+```
+
+Guardrail defaults: `LLM_MAX_SATS_PER_REQUEST=5`, `LLM_MAX_SATS_PER_SESSION=100`, `LLM_MAX_SATS_PER_DAY=500` (persisted in `~/llm/agent-spend.json` by UTC date), and `LLM_ALLOWED_HOSTS` (defaults to `LLM_AGENT_SITE`'s host). Decisions are logged (with tokens/preimages redacted) to `~/llm/agent-payments.jsonl`, and setting `LLM_AGENT_METRICS_ADDR=127.0.0.1:9932` exposes Prometheus `/metrics`.
+
 **Plain Lightning invoices** (from `donate`, or past Agent News' daily limits) are only shown. Pay with any wallet. For a limit, make the same call again: the answer then says that the payment was found. A site doesn't report back on a donation.
 
 ## 8. Testing Agent Identification
@@ -268,9 +293,10 @@ Jump straight to any tab with `llm tui --tab dashboard|models|chat|logs|analyze|
 ### Per-Tab Keys (`Normal` mode)
 
 - **1 Dashboard:** `s` Start · `S` Start `--update` · `x` Stop owned server · `I` Install · `u` Update · `d` Diag modal · `l` Toggle log drawer · `r` Refresh · `j`/`k` Scroll.
-- **2 Models:** `h`/`l` or `←`/`→` switch Installed / Catalog / Cleanup · `X` Cancel download.
+- **2 Models:** `h`/`l` or `←`/`→` switch Installed / Catalog / HuggingFace / Cleanup · `X` Cancel download.
   - *Installed:* `j`/`k` Select · `d` Set default · `c` Edit ctx modal · `v` Download missing `mmproj` · `r` Rescan & regen `config.yaml`.
   - *Catalog:* `j`/`k` Select · `/` Filter (`Editing`) · `v` Toggle `--vision` · `Enter`/`a` Download · `4` Shortcut `add-4b`.
+  - *HuggingFace:* `/` Search GGUF repos (`Editing`, `Enter` searches) · `Space` Switch Repos/Files · `Enter` Load repo files or download selected GGUF (auto-downloads best `mmproj` vision file if present).
   - *Cleanup:* `j`/`k` Scroll · `m` View suggested `mv` commands · `r` Rescan.
 - **3 Chat:** `i`/`Enter` Edit composer · `m` Model picker · `t` Toggle `:fast` · `R` Toggle reasoning display · `Ctrl+L` Reset · `j`/`k` Scroll · `Esc` Cancel stream.
   - *In composer (`Editing`):* `Enter` Send · `Shift+Enter`/`Alt+Enter` Newline · `Esc` Normal mode (or cancel stream).
@@ -283,7 +309,7 @@ Jump straight to any tab with `llm tui --tab dashboard|models|chat|logs|analyze|
   - *Bench:* `m` Model picker · `r`/`Enter` Run · `Esc` Cancel.
   - *Eval:* `s` Cycle suite · `J` Judge picker · `f` Toggle `--fast` · `N` Toggle `--no-run` · `S` Toggle `--step` · `v` Switch config section · `h`/`l` Move cursor · `Space` Toggle model/pair · `r` Run · `j`/`k` Scroll items · `Esc` Stop & write report. *(During `--step` pause: `Enter` next test, `Esc` stop & write report.)*
 - **7 Settings:** `v` Reveal/mask API key · `o` Turn on · `f` Turn off (confirm) · `n` Rotate key (confirm) · `r` Regenerate `config.yaml` & `models.txt`.
-- **8 Agent:** `r` Load the site's tools · `j`/`k` Select · `e` Edit arguments · `Enter`/`c` Call · `p` Pay with your wallet command (then only `y` pays), or send a proof again · `Q` QR code · `i` Paste a preimage · `n` Switch testnet3/mainnet · `u` Edit the site · `s` Sign the calls (off / on / wrong on purpose) · `g` Make a signing key · `P` Publish it to a GitHub gist (then only `y` does) · `a` Its address, if you publish it yourself · `Home`/`End` First/last tool · `J`/`K` Scroll · `Esc` Stop (not while a payment is on its way).
+- **8 Agent:** `w` Switch `Tools` / `News Reader (auto-tip)` · `r` Load tools or refresh news · `j`/`k` Select · `Enter` Call tool or read & auto-tip story · `e` Edit arguments · `p` Pay with your wallet command (then only `y` pays), or send a proof again · `Q` QR code · `i` Paste a preimage · `n` Switch testnet3/mainnet · `u` Edit the site · `s` Sign the calls (off / on / wrong on purpose) · `g` Make a signing key · `P` Publish it to a GitHub gist (then only `y` does) · `a` Its address, if you publish it yourself · `Home`/`End` First/last tool · `J`/`K` Scroll · `Esc` Stop (not while a payment is on its way).
 
 ## 10. Troubleshooting
 

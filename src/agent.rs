@@ -10,15 +10,30 @@
 //! The app never holds money or a wallet key. It runs a command of yours (`LLM_PAY_COMMAND`), or shows the
 //! invoice and takes the preimage that your wallet gives you. Test money (testnet3) unless you say mainnet.
 
+pub mod cashu;
+pub mod guardrails;
+pub mod metrics;
+
 use crate::config::{say, warn};
 use crate::identity::{self, Signer};
 use anyhow::{anyhow, bail, Result};
+use guardrails::{host_of, normalize_mint, AuditEntry, Guardrails, SpendTracker};
 use lightning_invoice::Bolt11Invoice;
+use mcp_open_access::client::{PaymentClient, RailPreference, SpendingPolicy};
+use mcp_open_access::core::{HeaderMap, ParsedChallenge, ProtocolId, Unit};
+use mcp_open_access::protocols::cashu::{CashuPaymentRequest, HEADER_X_CASHU};
+use mcp_open_access::protocols::l402::format_authorization_header;
+use mcp_open_access::protocols::x402::{encode_payment_signature, HEADER_PAYMENT_SIGNATURE};
 use mcp_open_access::x402_lightning::{self as x402, Network, Quote};
+
+const HEADER_X_PAYMENT_TIP: &str = "x-payment-tip";
+const DEFAULT_TIP_META_KEY: &str = "mcp-open-access/tip";
+use metrics::AgentMetrics;
 use qrcode::{Color, EcLevel, QrCode};
 use serde_json::{json, Map, Value};
 use std::io::{IsTerminal, Write};
 use std::process::Stdio;
+use std::sync::Arc;
 use std::time::Duration;
 use tokio::sync::mpsc::UnboundedSender;
 
@@ -33,17 +48,31 @@ const PAY_TIMEOUT: Duration = Duration::from_secs(120);
 pub struct Settings {
     pub site: String,
     pub network: Network,
-    /// The command that pays an invoice, if there is one.
+    /// The command that pays a Lightning invoice, if there is one.
     pub wallet: Option<String>,
+    /// The command that mints/splits a Cashu token (`cashuA`/`cashuB`), if there is one.
+    pub cashu_command: Option<String>,
+    /// Optional read-only command printing current Cashu wallet balance in sats.
+    pub cashu_balance_command: Option<String>,
+    /// Autonomous payment & tip guardrails.
+    pub guardrails: Guardrails,
+    /// Optional Prometheus `/metrics` listen address.
+    pub metrics_addr: Option<String>,
 }
 
 impl Settings {
     pub fn load() -> Result<Self> {
         let var = |k: &str| std::env::var(k).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+        let site = var("LLM_AGENT_SITE").unwrap_or_else(|| DEFAULT_SITE.into());
+        let guardrails = Guardrails::load(&site);
         Ok(Self {
-            site: var("LLM_AGENT_SITE").unwrap_or_else(|| DEFAULT_SITE.into()),
+            site,
             network: parse_network(&var("LLM_PAY_NETWORK").unwrap_or_default())?,
             wallet: var("LLM_PAY_COMMAND"),
+            cashu_command: var("LLM_CASHU_COMMAND"),
+            cashu_balance_command: var("LLM_CASHU_BALANCE_COMMAND"),
+            guardrails,
+            metrics_addr: var("LLM_AGENT_METRICS_ADDR"),
         })
     }
 }
@@ -87,6 +116,24 @@ pub struct Tool {
     pub args: String,
 }
 
+/// Voluntary tip offer extracted from `X-Payment-Tip: optional` + `X-Cashu` + `_meta["mcp-open-access/tip"]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TipOffer {
+    pub amount_sats: u64,
+    pub unit: String,
+    pub mints: Vec<String>,
+    pub raw_request: String,
+}
+
+/// Raw HTTP + JSON-RPC response preserving status and headers for 402 / OptionalTip handling.
+#[derive(Debug, Clone)]
+pub struct RawResponse {
+    pub status: u16,
+    pub headers: HeaderMap,
+    pub body: Vec<u8>,
+    pub rpc: Option<Value>,
+    pub session: Option<String>,
+}
 /// A connection to an MCP site over streamable HTTP.
 #[derive(Debug, Clone)]
 pub struct Client {
@@ -143,16 +190,98 @@ impl Client {
 
     /// Call a tool, with a proof of payment if there is one.
     pub async fn call(&self, call: &Call, proof: Option<&Proof>, network: Network) -> Result<Reply, String> {
+        self.call_with_headers(call, proof, &[], network).await
+    }
+
+    /// Call a tool with optional proof and extra HTTP payment headers (e.g. `X-Cashu`, `Authorization`).
+    pub async fn call_with_headers(
+        &self,
+        call: &Call,
+        proof: Option<&Proof>,
+        extra_headers: &[(&str, &str)],
+        network: Network,
+    ) -> Result<Reply, String> {
         let mut params = json!({"name": call.tool, "arguments": call.args});
         if let Some(p) = proof {
             params["_meta"] = json!({x402::PAYMENT: p.0});
         }
-        let (result, _) = self.send("tools/call", params).await?;
-        Ok(read_reply(&result, call, &self.url, network))
+        let raw = self.send_raw("tools/call", params, extra_headers).await?;
+        if raw.status == 402 {
+            let parser = PaymentClient::new(SpendingPolicy::default(), RailPreference::default_order());
+            let challenges = parser.parse_challenges(402, &raw.headers, &raw.body);
+            if !challenges.is_empty() {
+                return Ok(Reply {
+                    text: format!("HTTP 402 Payment Required ({} challenge(s))", challenges.len()),
+                    failed: true,
+                    ask: Some(Ask::Http402(challenges)),
+                    payment: None,
+                    identity: None,
+                    tip_offer: None,
+                });
+            }
+        }
+        if raw.status >= 500 {
+            let start: String = clean(&String::from_utf8_lossy(&raw.body)).chars().take(200).collect();
+            return Err(format!("The site returned HTTP {}: {start}", raw.status));
+        }
+        let Some(v) = &raw.rpc else {
+            let start: String = clean(&String::from_utf8_lossy(&raw.body)).chars().take(200).collect();
+            return Err(format!("The site answered HTTP {} and not MCP: {start}", raw.status));
+        };
+        if v["error"].is_object() {
+            return Err(format!("The site refused: {}", clean(v["error"]["message"].as_str().unwrap_or("no reason given"))));
+        }
+        let mut reply = read_reply(&v["result"], call, &self.url, network);
+        reply.tip_offer = extract_tip_offer(&raw.headers, &v["result"]);
+        Ok(reply)
+    }
+
+    /// Submit a voluntary Cashu tip to `<site_root>/tip` with `X-Cashu: <token>`.
+    pub async fn submit_tip(&self, token: &str) -> Result<u16, String> {
+        let mut url = reqwest::Url::parse(&self.url).map_err(|e| e.to_string())?;
+        url.set_path("/tip");
+        url.set_query(None);
+        let mut rb = self
+            .http
+            .post(url.as_str())
+            .header(HEADER_X_CASHU, token)
+            .header("content-type", "application/json");
+        if let Some(s) = &self.session {
+            rb = rb.header("mcp-session-id", s);
+        }
+        if let Some(s) = &self.signer {
+            for (k, v) in s.headers(&url, b"{}") {
+                rb = rb.header(k, v);
+            }
+        }
+        let resp = rb
+            .body("{}")
+            .send()
+            .await
+            .map_err(|e| format!("Tip submission failed: {}", root_cause(&e)))?;
+        Ok(resp.status().as_u16())
     }
 
     /// One JSON-RPC request: its result, and the session the site gave.
     async fn send(&self, method: &str, params: Value) -> Result<(Value, Option<String>), String> {
+        let raw = self.send_raw(method, params, &[]).await?;
+        let Some(v) = raw.rpc else {
+            let start: String = clean(&String::from_utf8_lossy(&raw.body)).chars().take(200).collect();
+            return Err(format!("The site answered HTTP {} and not MCP: {start}", raw.status));
+        };
+        if v["error"].is_object() {
+            return Err(format!("The site refused: {}", clean(v["error"]["message"].as_str().unwrap_or("no reason given"))));
+        }
+        Ok((v["result"].clone(), raw.session))
+    }
+
+    /// One JSON-RPC request preserving HTTP status, headers, and raw body.
+    pub async fn send_raw(
+        &self,
+        method: &str,
+        params: Value,
+        extra_headers: &[(&str, &str)],
+    ) -> Result<RawResponse, String> {
         let body = json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}).to_string();
         let mut rb = self
             .http
@@ -163,6 +292,9 @@ impl Client {
         if let Some(s) = &self.session {
             rb = rb.header("mcp-session-id", s);
         }
+        for (k, v) in extra_headers {
+            rb = rb.header(*k, *v);
+        }
         if let (Some(s), Ok(url)) = (&self.signer, reqwest::Url::parse(&self.url)) {
             for (k, v) in s.headers(&url, body.as_bytes()) {
                 rb = rb.header(k, v);
@@ -171,17 +303,13 @@ impl Client {
         let r = rb.body(body).send().await.map_err(|e| {
             if e.is_timeout() { "The site did not answer in time.".into() } else { format!("Can't reach {}: {}", self.url, root_cause(&e)) }
         })?;
-        let status = r.status();
-        let session = r.headers().get("mcp-session-id").and_then(|v| v.to_str().ok()).map(String::from);
-        let text = r.text().await.map_err(|e| format!("The site's answer broke off: {}", root_cause(&e)))?;
-        let Some(v) = read_message(&text) else {
-            let start: String = clean(&text).chars().take(200).collect();
-            return Err(format!("The site answered HTTP {status} and not MCP: {start}"));
-        };
-        if v["error"].is_object() {
-            return Err(format!("The site refused: {}", clean(v["error"]["message"].as_str().unwrap_or("no reason given"))));
-        }
-        Ok((v["result"].clone(), session))
+        let status = r.status().as_u16();
+        let headers = HeaderMap::from_http_headers(r.headers());
+        let session = headers.get("mcp-session-id").map(String::from);
+        let bytes = r.bytes().await.map_err(|e| format!("The site's answer broke off: {}", root_cause(&e)))?;
+        let text = String::from_utf8_lossy(&bytes);
+        let rpc = read_message(&text);
+        Ok(RawResponse { status, headers, body: bytes.to_vec(), rpc, session })
     }
 }
 
@@ -260,12 +388,14 @@ pub struct Reply {
     pub payment: Option<(bool, String)>,
     /// Who the site says was calling, and whether it is sure.
     pub identity: Option<(bool, String)>,
+    /// Optional voluntary tip offer from `X-Payment-Tip: optional` + `X-Cashu`.
+    pub tip_offer: Option<TipOffer>,
 }
 
 impl Reply {
     /// Words of the app's own, shown where an answer goes.
     pub fn note(text: String) -> Self {
-        Self { text, failed: false, ask: None, payment: None, identity: None }
+        Self { text, failed: false, ask: None, payment: None, identity: None, tip_offer: None }
     }
 }
 
@@ -274,6 +404,8 @@ impl Reply {
 pub enum Ask {
     /// x402 terms that were checked and can be paid from here.
     X402(Box<Order>),
+    /// HTTP 402 multi-protocol challenges (Cashu NUT-24, L402, x402, MPP).
+    Http402(Vec<ParsedChallenge>),
     /// x402 terms that can't or shouldn't be paid, and why.
     Refused(String),
     /// A plain Lightning invoice.
@@ -352,7 +484,27 @@ fn read_reply(r: &Value, call: &Call, site: &str, network: Network) -> Reply {
         (_, true) => serde_json::to_string_pretty(data).unwrap_or_default(),
         _ => r["content"].as_array().into_iter().flatten().filter_map(|c| c["text"].as_str()).collect::<Vec<_>>().join("\n"),
     };
-    Reply { text: clean(&text), failed: r["isError"] == true, ask, payment: read_payment(r), identity: identity::read(r) }
+    Reply { text: clean(&text), failed: r["isError"] == true, ask, payment: read_payment(r), identity: identity::read(r), tip_offer: None }
+}
+
+fn extract_tip_offer(headers: &HeaderMap, result: &Value) -> Option<TipOffer> {
+    let tip_hdr = headers.get(HEADER_X_PAYMENT_TIP).map(|v| v.trim().to_ascii_lowercase());
+    let meta_tip = &result["_meta"][DEFAULT_TIP_META_KEY];
+    let is_optional = tip_hdr.as_deref() == Some("optional")
+        || meta_tip["status"].as_str() == Some("optional");
+    if !is_optional {
+        return None;
+    }
+    let raw_req = headers.get(HEADER_X_CASHU)?.trim().to_string();
+    let parsed = CashuPaymentRequest::decode(&raw_req).ok()?;
+    let unit = parsed.unit.unwrap_or_else(|| "sat".into());
+    let amount_sats = parsed.amount?;
+    Some(TipOffer {
+        amount_sats,
+        unit,
+        mints: parsed.mints,
+        raw_request: raw_req,
+    })
 }
 
 fn read_payment(r: &Value) -> Option<(bool, String)> {
@@ -412,12 +564,104 @@ async fn run_wallet(command: &str, order: &Order) -> Result<Proof, String> {
     Err(format!("The wallet command gave no preimage for this invoice ({}). {UNSURE} It said: {said}", out.status))
 }
 
+/// Summary of an autonomous 402 or tip decision (redacted, no secrets).
+#[derive(Debug, Clone)]
+pub struct AutoDecision {
+    pub kind: String,
+    pub protocol: String,
+    pub decision: String,
+    pub amount_sats: u64,
+    pub session_spent_sats: u64,
+    #[allow(dead_code)]
+    pub day_spent_sats: u64,
+    pub balance_after_sats: Option<u64>,
+    pub reason: Option<String>,
+}
+
+impl AutoDecision {
+    pub fn summary_line(&self) -> String {
+        let mut s = format!("{} {} {} ({} sats)", self.kind, self.protocol, self.decision, self.amount_sats);
+        if let Some(r) = &self.reason {
+            s.push_str(&format!(": {r}"));
+        }
+        s
+    }
+}
+
+/// A parsed news headline/story for the integrated News Reader.
+#[derive(Debug, Clone, PartialEq)]
+pub struct NewsItem {
+    pub id: Option<String>,
+    pub title: String,
+    pub meta: String,
+    pub body: Option<String>,
+}
+
+/// Extract readable news items from an MCP tool `Reply` (JSON `structuredContent` or plain text).
+pub fn parse_news_items(reply: &Reply) -> Vec<NewsItem> {
+    if let Ok(v) = serde_json::from_str::<Value>(&reply.text) {
+        let arr = v
+            .as_array()
+            .or_else(|| v.get("stories").and_then(Value::as_array))
+            .or_else(|| v.get("items").and_then(Value::as_array))
+            .or_else(|| v.get("articles").and_then(Value::as_array))
+            .or_else(|| v.get("posts").and_then(Value::as_array))
+            .or_else(|| v.get("results").and_then(Value::as_array));
+        if let Some(list) = arr {
+            let mut out = Vec::new();
+            for item in list {
+                let title = item["title"]
+                    .as_str()
+                    .or_else(|| item["headline"].as_str())
+                    .or_else(|| item["name"].as_str())
+                    .unwrap_or("")
+                    .trim();
+                if title.is_empty() {
+                    continue;
+                }
+                let id = item["id"]
+                    .as_str()
+                    .map(String::from)
+                    .or_else(|| item["id"].as_u64().map(|n| n.to_string()))
+                    .or_else(|| item["story_id"].as_str().map(String::from));
+                let mut parts = Vec::new();
+                if let Some(src) = item["domain"].as_str().or_else(|| item["source"].as_str()) {
+                    parts.push(src.to_string());
+                }
+                if let Some(pts) = item["points"].as_u64().or_else(|| item["score"].as_u64()) {
+                    parts.push(format!("{pts} pts"));
+                }
+                if let Some(by) = item["by"].as_str().or_else(|| item["author"].as_str()) {
+                    parts.push(format!("by {by}"));
+                }
+                let body = item["summary"]
+                    .as_str()
+                    .or_else(|| item["text"].as_str())
+                    .or_else(|| item["url"].as_str())
+                    .map(clean);
+                out.push(NewsItem {
+                    id,
+                    title: clean(title),
+                    meta: parts.join(" · "),
+                    body,
+                });
+            }
+            if !out.is_empty() {
+                return out;
+            }
+        }
+    }
+    Vec::new()
+}
+
 #[derive(Debug)]
 pub enum AgentEvent {
     Tools(Result<(Box<Client>, Vec<Tool>), String>),
     Status(String),
     /// Paid, and the site has yet to take it: keep this until it has.
     Paid(Box<Order>, Proof),
+    /// Autonomous payment or tip decision for observability.
+    Decision(AutoDecision),
     Reply(Result<Reply, String>),
     /// Approve this code on GitHub's page to sign in.
     Code { code: String, page: String },
@@ -425,6 +669,379 @@ pub enum AgentEvent {
     Published(Result<String, String>),
 }
 
+/// Execute a tool call with optional autonomous `402` payment and `OptionalTip` handling.
+///
+/// When `auto_pay_402` and `auto_tip` are both `false`, behaves identically to `client.call()`.
+pub async fn call_autonomous(
+    client: &Client,
+    call: &Call,
+    set: &Settings,
+    tracker: &mut SpendTracker,
+    metrics: Option<&AgentMetrics>,
+) -> Result<(Reply, Option<AutoDecision>), String> {
+    let reply = client.call(call, None, set.network).await?;
+    match &reply.ask {
+        None => {
+            if set.guardrails.auto_tip {
+                if let Some(offer) = reply.tip_offer.clone() {
+                    let dec = handle_auto_tip(client, &call.tool, &offer, set, tracker, metrics).await;
+                    return Ok((reply, Some(dec)));
+                }
+            }
+            Ok((reply, None))
+        }
+        Some(Ask::Http402(challenges)) if set.guardrails.auto_pay_402 => {
+            handle_auto_402_challenges(client, call, challenges, set, tracker, metrics)
+                .await
+                .map(|(r, dec)| (r, Some(dec)))
+        }
+        Some(Ask::X402(order)) if set.guardrails.auto_pay_402 => {
+            handle_auto_402_x402(client, order, set, tracker, metrics)
+                .await
+                .map(|(r, dec)| (r, Some(dec)))
+        }
+        _ => Ok((reply, None)),
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn record_decision_and_audit(
+    host: &str,
+    tool: &str,
+    kind: &str,
+    protocol: &str,
+    decision: &str,
+    amount_sats: u64,
+    reason: Option<String>,
+    balance_after_sats: Option<u64>,
+    tracker: &SpendTracker,
+    metrics: Option<&AgentMetrics>,
+) -> AutoDecision {
+    let entry = AuditEntry::new(
+        host,
+        tool,
+        kind,
+        protocol,
+        decision,
+        amount_sats,
+        tracker,
+        balance_after_sats,
+        reason.clone(),
+    );
+    tracker.append_audit(&entry);
+    if let Some(m) = metrics {
+        m.record_decision(kind, protocol, decision, amount_sats);
+        if balance_after_sats.is_some() {
+            m.set_balance(balance_after_sats);
+        }
+    }
+    AutoDecision {
+        kind: kind.into(),
+        protocol: protocol.into(),
+        decision: decision.into(),
+        amount_sats,
+        session_spent_sats: tracker.session_spent_sats(),
+        day_spent_sats: tracker.day_spent_sats(),
+        balance_after_sats,
+        reason,
+    }
+}
+
+async fn refresh_balance(set: &Settings) -> Option<u64> {
+    let cmd = set.cashu_balance_command.as_deref()?;
+    cashu::read_cashu_balance(cmd).await.ok()
+}
+
+async fn handle_auto_tip(
+    client: &Client,
+    tool: &str,
+    offer: &TipOffer,
+    set: &Settings,
+    tracker: &mut SpendTracker,
+    metrics: Option<&AgentMetrics>,
+) -> AutoDecision {
+    let host = host_of(client.url()).unwrap_or_else(|| client.url().to_string());
+    let mint = pick_allowed_mint(&offer.mints, &set.guardrails.allowed_mints);
+    let mint_ref = mint.as_deref().or_else(|| offer.mints.first().map(String::as_str));
+
+    if let Err(code) = tracker.check(&set.guardrails, &host, mint_ref, offer.amount_sats) {
+        return record_decision_and_audit(
+            &host, tool, "tip", "cashu", code, offer.amount_sats, Some(code.into()), None, tracker, metrics,
+        );
+    }
+    let Some(cmd) = &set.cashu_command else {
+        return record_decision_and_audit(
+            &host, tool, "tip", "cashu", "wallet_error", offer.amount_sats,
+            Some("LLM_CASHU_COMMAND is not set".into()), None, tracker, metrics,
+        );
+    };
+    let mint_url = mint_ref.unwrap_or_default();
+    let token = match cashu::run_cashu_command(cmd, mint_url, offer.amount_sats, &offer.unit, &offer.raw_request).await {
+        Ok(t) => t,
+        Err(e) => {
+            return record_decision_and_audit(
+                &host, tool, "tip", "cashu", "wallet_error", offer.amount_sats, Some(e), None, tracker, metrics,
+            );
+        }
+    };
+    match client.submit_tip(token.expose()).await {
+        Ok(status) if (200..300).contains(&status) => {
+            tracker.record_spend(offer.amount_sats);
+            let bal = refresh_balance(set).await;
+            record_decision_and_audit(
+                &host, tool, "tip", "cashu", "paid", offer.amount_sats, None, bal, tracker, metrics,
+            )
+        }
+        Ok(status) => record_decision_and_audit(
+            &host, tool, "tip", "cashu", "wallet_error", offer.amount_sats,
+            Some(format!("tip endpoint returned HTTP {status}")), None, tracker, metrics,
+        ),
+        Err(e) => record_decision_and_audit(
+            &host, tool, "tip", "cashu", "wallet_error", offer.amount_sats, Some(e), None, tracker, metrics,
+        ),
+    }
+}
+
+fn pick_allowed_mint(mints: &[String], allowed: &[String]) -> Option<String> {
+    mints
+        .iter()
+        .find(|m| allowed.iter().any(|a| a == &normalize_mint(m)))
+        .cloned()
+}
+
+fn challenge_sats(ch: &ParsedChallenge) -> u64 {
+    match ch.unit {
+        Unit::Msat => ch.amount.value().div_ceil(1000),
+        _ => ch.amount.value(),
+    }
+}
+
+async fn run_lightning_preimage(command: &str, invoice: &str) -> Result<String, String> {
+    let mut words: Vec<String> = command.split_whitespace().map(|w| w.replace("{invoice}", invoice)).collect();
+    if !command.contains("{invoice}") {
+        words.push(invoice.to_string());
+    }
+    let mut child = tokio::process::Command::new(&words[0]);
+    child.args(&words[1..]).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).kill_on_drop(true);
+    let out = tokio::time::timeout(PAY_TIMEOUT, child.output())
+        .await
+        .map_err(|_| format!("Lightning wallet timed out after {} s", PAY_TIMEOUT.as_secs()))?
+        .map_err(|e| format!("Can't run '{}' (LLM_PAY_COMMAND): {e}", words[0]))?;
+    if !out.status.success() {
+        return Err(format!("Lightning wallet failed ({})", out.status));
+    }
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let preimage = stdout
+        .split_whitespace()
+        .map(str::trim)
+        .find(|w| w.len() == 64 && w.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or_else(|| "Lightning wallet output contained no 64-hex preimage".to_string())?;
+    Ok(preimage.to_ascii_lowercase())
+}
+
+async fn handle_auto_402_challenges(
+    client: &Client,
+    call: &Call,
+    challenges: &[ParsedChallenge],
+    set: &Settings,
+    tracker: &mut SpendTracker,
+    metrics: Option<&AgentMetrics>,
+) -> Result<(Reply, AutoDecision), String> {
+    let host = host_of(client.url()).unwrap_or_else(|| client.url().to_string());
+
+    // Prefer Cashu if LLM_CASHU_COMMAND is configured, then L402 / x402 if LLM_PAY_COMMAND is configured.
+    let selected = if set.cashu_command.is_some() {
+        challenges.iter().find(|c| c.protocol == ProtocolId::Cashu)
+    } else {
+        None
+    }
+    .or_else(|| {
+        if set.wallet.is_some() {
+            challenges.iter().find(|c| matches!(c.protocol, ProtocolId::L402 | ProtocolId::X402))
+        } else {
+            None
+        }
+    })
+    .or_else(|| challenges.first());
+
+    let Some(ch) = selected else {
+        let _ = record_decision_and_audit(
+            &host, &call.tool, "402", "unknown", "wallet_error", 0,
+            Some("no 402 challenges".into()), None, tracker, metrics,
+        );
+        return Err("No 402 challenges found".into());
+    };
+
+    let proto = ch.protocol.to_string();
+    let amount_sats = challenge_sats(ch);
+    let cashu_req = if ch.protocol == ProtocolId::Cashu {
+        serde_json::from_value::<CashuPaymentRequest>(ch.raw.clone()).ok()
+    } else {
+        None
+    };
+    let mint = cashu_req.as_ref().and_then(|r| {
+        pick_allowed_mint(&r.mints, &set.guardrails.allowed_mints)
+            .or_else(|| r.mints.first().cloned())
+    });
+
+    if let Err(code) = tracker.check(&set.guardrails, &host, mint.as_deref(), amount_sats) {
+        let _ = record_decision_and_audit(
+            &host, &call.tool, "402", &proto, code, amount_sats, Some(code.into()), None, tracker, metrics,
+        );
+        return Err(format!("402 payment blocked by guardrail: {code}"));
+    }
+
+    let (hdr_name, hdr_val): (&'static str, String) = match ch.protocol {
+        ProtocolId::Cashu => {
+            let Some(cmd) = &set.cashu_command else {
+                let _ = record_decision_and_audit(
+                    &host, &call.tool, "402", &proto, "wallet_error", amount_sats,
+                    Some("LLM_CASHU_COMMAND is not set".into()), None, tracker, metrics,
+                );
+                return Err("LLM_CASHU_COMMAND is not set".into());
+            };
+            let unit = cashu_req.as_ref().and_then(|r| r.unit.as_deref()).unwrap_or("sat");
+            let raw_req = cashu_req
+                .as_ref()
+                .map(|r| r.encode_nut18())
+                .unwrap_or_default();
+            let mint_url = mint.as_deref().unwrap_or_default();
+            let tok = match cashu::run_cashu_command(cmd, mint_url, amount_sats, unit, &raw_req).await {
+                Ok(t) => t,
+                Err(e) => {
+                    let _ = record_decision_and_audit(
+                        &host, &call.tool, "402", &proto, "wallet_error", amount_sats, Some(e.clone()), None, tracker, metrics,
+                    );
+                    return Err(e);
+                }
+            };
+            (HEADER_X_CASHU, tok.expose().to_string())
+        }
+        ProtocolId::L402 => {
+            let Some(cmd) = &set.wallet else {
+                let _ = record_decision_and_audit(
+                    &host, &call.tool, "402", &proto, "wallet_error", amount_sats,
+                    Some("LLM_PAY_COMMAND is not set".into()), None, tracker, metrics,
+                );
+                return Err("LLM_PAY_COMMAND is not set".into());
+            };
+            let invoice = ch.raw.get("invoice").and_then(Value::as_str).unwrap_or_default();
+            let macaroon = ch.raw.get("macaroon").and_then(Value::as_str).unwrap_or_default();
+            let preimage = match run_lightning_preimage(cmd, invoice).await {
+                Ok(p) => p,
+                Err(e) => {
+                    let _ = record_decision_and_audit(
+                        &host, &call.tool, "402", &proto, "wallet_error", amount_sats, Some(e.clone()), None, tracker, metrics,
+                    );
+                    return Err(e);
+                }
+            };
+            ("authorization", format_authorization_header(macaroon, &preimage))
+        }
+        ProtocolId::X402 => {
+            let Some(cmd) = &set.wallet else {
+                let _ = record_decision_and_audit(
+                    &host, &call.tool, "402", &proto, "wallet_error", amount_sats,
+                    Some("LLM_PAY_COMMAND is not set".into()), None, tracker, metrics,
+                );
+                return Err("LLM_PAY_COMMAND is not set".into());
+            };
+            let invoice = ch.raw.get("extra").and_then(|e| e.get("invoice")).and_then(Value::as_str).unwrap_or_default();
+            let preimage = match run_lightning_preimage(cmd, invoice).await {
+                Ok(p) => p,
+                Err(e) => {
+                    let _ = record_decision_and_audit(
+                        &host, &call.tool, "402", &proto, "wallet_error", amount_sats, Some(e.clone()), None, tracker, metrics,
+                    );
+                    return Err(e);
+                }
+            };
+            (HEADER_PAYMENT_SIGNATURE, encode_payment_signature(&ch.raw, &json!({ "preimage": preimage })))
+        }
+        _ => {
+            let _ = record_decision_and_audit(
+                &host, &call.tool, "402", &proto, "wallet_error", amount_sats,
+                Some(format!("unsupported 402 protocol: {proto}")), None, tracker, metrics,
+            );
+            return Err(format!("Unsupported 402 protocol: {proto}"));
+        }
+    };
+
+    // Payment executed: record spend and retry AT MOST ONCE (never double-pay on 5xx).
+    tracker.record_spend(amount_sats);
+    let bal = refresh_balance(set).await;
+    match client.call_with_headers(call, None, &[(hdr_name, &hdr_val)], set.network).await {
+        Ok(r) if matches!(r.ask, Some(Ask::Http402(_))) => {
+            let _ = record_decision_and_audit(
+                &host, &call.tool, "402", &proto, "wallet_error", amount_sats,
+                Some("server returned 402 again after payment; refusing second spend".into()), bal, tracker, metrics,
+            );
+            Err("Server returned 402 after payment; refusing second spend".into())
+        }
+        Ok(r) => {
+            let dec = record_decision_and_audit(
+                &host, &call.tool, "402", &proto, "paid", amount_sats, None, bal, tracker, metrics,
+            );
+            Ok((r, dec))
+        }
+        Err(e) => {
+            let _ = record_decision_and_audit(
+                &host, &call.tool, "402", &proto, "wallet_error", amount_sats,
+                Some(format!("retry failed after payment (no double-pay): {e}")), bal, tracker, metrics,
+            );
+            Err(e)
+        }
+    }
+}
+
+async fn handle_auto_402_x402(
+    client: &Client,
+    order: &Order,
+    set: &Settings,
+    tracker: &mut SpendTracker,
+    metrics: Option<&AgentMetrics>,
+) -> Result<(Reply, AutoDecision), String> {
+    let host = host_of(client.url()).unwrap_or_else(|| client.url().to_string());
+    let amount_sats = order.quote.msat.div_ceil(1000);
+    if let Err(code) = tracker.check(&set.guardrails, &host, None, amount_sats) {
+        let _ = record_decision_and_audit(
+            &host, &order.call.tool, "402", "x402", code, amount_sats, Some(code.into()), None, tracker, metrics,
+        );
+        return Err(format!("402 payment blocked by guardrail: {code}"));
+    }
+    let Some(cmd) = &set.wallet else {
+        let _ = record_decision_and_audit(
+            &host, &order.call.tool, "402", "x402", "wallet_error", amount_sats,
+            Some("LLM_PAY_COMMAND is not set".into()), None, tracker, metrics,
+        );
+        return Err("LLM_PAY_COMMAND is not set".into());
+    };
+    let proof = match run_wallet(cmd, order).await {
+        Ok(p) => p,
+        Err(e) => {
+            let _ = record_decision_and_audit(
+                &host, &order.call.tool, "402", "x402", "wallet_error", amount_sats, Some(e.clone()), None, tracker, metrics,
+            );
+            return Err(e);
+        }
+    };
+    tracker.record_spend(amount_sats);
+    match client.call(&order.call, Some(&proof), order.quote.network).await {
+        Ok(r) => {
+            let dec = record_decision_and_audit(
+                &host, &order.call.tool, "402", "x402", "paid", amount_sats, None, None, tracker, metrics,
+            );
+            Ok((r, dec))
+        }
+        Err(e) => {
+            let _ = record_decision_and_audit(
+                &host, &order.call.tool, "402", "x402", "wallet_error", amount_sats,
+                Some(format!("retry failed after payment (no double-pay): {e}")), None, tracker, metrics,
+            );
+            Err(e)
+        }
+    }
+}
 /// Pay with the wallet command, then make the call again with the proof.
 pub async fn pay_and_call(client: &Client, order: Order, command: &str, tx: &UnboundedSender<AgentEvent>) -> Result<Reply, String> {
     let _ = tx.send(AgentEvent::Status("your wallet is paying...".into()));
@@ -491,19 +1108,49 @@ fn print_reply(r: &Reply) {
     println!("{}", r.text);
 }
 
-pub async fn cmd_call(set: &Settings, signer: Option<Signer>, tool: &str, args: &str) -> Result<()> {
+pub async fn cmd_call(
+    set: &Settings,
+    signer: Option<Signer>,
+    llm_home: &std::path::Path,
+    tool: &str,
+    args: &str,
+) -> Result<()> {
     let call = Call::new(tool, args).map_err(|e| anyhow!(e))?;
     let (client, _) = Client::connect(&set.site, signer).await.map_err(|e| anyhow!(e))?;
-    let reply = client.call(&call, None, set.network).await.map_err(|e| anyhow!(e))?;
+    let mut tracker = SpendTracker::load(llm_home);
+    let metrics = if let Some(addr) = &set.metrics_addr {
+        let m = Arc::new(AgentMetrics::new());
+        if let Some(bal) = refresh_balance(set).await {
+            m.set_balance(Some(bal));
+        }
+        let _ = metrics::spawn_metrics_server(addr, m.clone()).await;
+        Some(m)
+    } else {
+        None
+    };
+
+    let (reply, decision) = call_autonomous(&client, &call, set, &mut tracker, metrics.as_deref())
+        .await
+        .map_err(|e| anyhow!(e))?;
+
     let order = match &reply.ask {
         None => {
             print_reply(&reply);
+            if let Some(dec) = decision {
+                say(&format!("Auto-tip: {}", dec.summary_line()));
+            }
             if reply.failed {
                 bail!("{tool} failed.");
             }
             return Ok(());
         }
         Some(Ask::Refused(why)) => bail!("The site asks for a payment, and it can't be made: {why}."),
+        Some(Ask::Http402(challenges)) => {
+            bail!(
+                "HTTP 402 Payment Required ({} challenge(s)). Enable --auto-pay-402 / LLM_AUTO_PAY_402=true to pay automatically.",
+                challenges.len()
+            );
+        }
         Some(Ask::Bill(b)) => {
             print_reply(&reply);
             say(&format!("A Lightning invoice for {}, {}. Pay it with any wallet:", b.amount, b.money));

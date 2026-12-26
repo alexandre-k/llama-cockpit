@@ -278,6 +278,66 @@ pub async fn fetch_diag() -> Result<Vec<DiagRelease>> {
     Ok(out)
 }
 
+pub async fn send_with_hf_auth(
+    url: &str,
+    range: Option<u64>,
+    hf_token: Option<&str>,
+) -> Result<reqwest::Response> {
+    let client = reqwest::Client::builder()
+        .user_agent("llama-cockpit/0.1")
+        .connect_timeout(Duration::from_secs(15))
+        .timeout(Duration::from_secs(3600))
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let mut current = reqwest::Url::parse(url)?;
+    for _ in 0..10 {
+        let mut req = client.get(current.clone());
+        if let Some(tok) = hf_token {
+            if crate::hf::is_hf_auth_host(&current) {
+                req = req.bearer_auth(tok);
+            }
+        }
+        if let Some(existing) = range {
+            if existing > 0 {
+                req = req.header(RANGE, format!("bytes={existing}-"));
+            }
+        }
+        let resp = req.send().await?;
+        if resp.status().is_redirection() {
+            if let Some(loc) = resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()) {
+                current = current.join(loc)?;
+                continue;
+            }
+        }
+        return Ok(resp);
+    }
+    bail!("Too many redirects downloading {url}")
+}
+
+fn hf_http_error(status: u16, url: &str) -> Option<anyhow::Error> {
+    match status {
+        401 => Some(anyhow::anyhow!(
+            "HTTP 401 Unauthorized from {url}. Run `llm hf login` (or set HF_TOKEN) to authenticate."
+        )),
+        403 => Some(anyhow::anyhow!(
+            "HTTP 403 Forbidden (gated repo or license required) for {url}. Accept the model's license on Hugging Face and run `llm hf login`."
+        )),
+        429 => Some(anyhow::anyhow!(
+            "HTTP 429 Too Many Requests from {url}. Run `llm hf login` to raise rate limits or retry later."
+        )),
+        _ => None,
+    }
+}
+
+async fn resolve_hf_token_for(url: &str) -> Option<String> {
+    let parsed = reqwest::Url::parse(url).ok()?;
+    if !crate::hf::is_hf_auth_host(&parsed) {
+        return None;
+    }
+    let cfg = AppConfig::load().ok()?;
+    crate::hf::resolve_token(&cfg).await
+}
+
 pub async fn download_resumable_progress(
     url: &str,
     dest: &Path,
@@ -293,17 +353,13 @@ pub async fn download_resumable_progress(
     }
     let _ = tx.send(ProgressMsg::Log(format!("get  {fname}")));
     let part = PathBuf::from(format!("{}.part", dest.display()));
-    let client = http_client();
+    let hf_token = resolve_hf_token_for(url).await;
 
     let mut attempt = 0u32;
     loop {
         attempt += 1;
         let existing = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-        let mut req = client.get(url);
-        if existing > 0 {
-            req = req.header(RANGE, format!("bytes={existing}-"));
-        }
-        let resp = match req.send().await {
+        let resp = match send_with_hf_auth(url, Some(existing), hf_token.as_deref()).await {
             Ok(r) => r,
             Err(e) if attempt < 5 => {
                 let msg = format!("Download error ({e}), retrying ({attempt}/5)...");
@@ -318,10 +374,14 @@ pub async fn download_resumable_progress(
                 tokio::time::sleep(Duration::from_secs(3)).await;
                 continue;
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(e),
         };
-        if resp.status().as_u16() == 416 {
+        let status_code = resp.status().as_u16();
+        if status_code == 416 {
             break;
+        }
+        if let Some(err) = hf_http_error(status_code, url) {
+            return Err(err);
         }
         if !resp.status().is_success() {
             if attempt < 5 {
@@ -742,28 +802,28 @@ async fn download_resumable(url: &str, dest: &Path) -> Result<()> {
     }
     println!("    get  {fname}");
     let part = PathBuf::from(format!("{}.part", dest.display()));
-    let client = http_client();
+    let hf_token = resolve_hf_token_for(url).await;
 
     let mut attempt = 0u32;
     loop {
         attempt += 1;
         let existing = fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
-        let mut req = client.get(url);
-        if existing > 0 {
-            req = req.header(RANGE, format!("bytes={existing}-"));
-        }
-        let resp = match req.send().await {
+        let resp = match send_with_hf_auth(url, Some(existing), hf_token.as_deref()).await {
             Ok(r) => r,
             Err(e) if attempt < 5 => {
                 warn(&format!("Download error ({e}), retrying ({attempt}/5)..."));
                 tokio::time::sleep(Duration::from_secs(3)).await;
                 continue;
             }
-            Err(e) => return Err(e.into()),
+            Err(e) => return Err(e),
         };
-        if resp.status().as_u16() == 416 {
+        let status_code = resp.status().as_u16();
+        if status_code == 416 {
             // Range already satisfied
             break;
+        }
+        if let Some(err) = hf_http_error(status_code, url) {
+            return Err(err);
         }
         if !resp.status().is_success() {
             if attempt < 5 {
@@ -1264,4 +1324,268 @@ pub async fn cmd_diag() -> Result<()> {
         }
     }
     Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Hugging Face Hub GGUF Search & Auto-Vision Download
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+pub struct HfRepo {
+    pub id: String,
+    pub downloads: u64,
+    pub has_vision_tag: bool,
+}
+
+#[derive(Debug, Clone)]
+pub struct HfFile {
+    pub path: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone)]
+pub struct HfRepoFiles {
+    pub repo_id: String,
+    pub ggufs: Vec<HfFile>,
+    pub best_mmproj: Option<HfFile>,
+}
+
+fn encode_query_component(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b' ' => out.push_str("%20"),
+            _ => out.push_str(&format!("%{b:02X}")),
+        }
+    }
+    out
+}
+
+pub async fn search_hf_gguf(query: &str) -> Result<Vec<HfRepo>> {
+    let q = encode_query_component(query.trim());
+    let url = format!(
+        "https://huggingface.co/api/models?search={q}&filter=gguf&sort=downloads&direction=-1&limit=25"
+    );
+    let hf_token = resolve_hf_token_for(&url).await;
+    let resp = send_with_hf_auth(&url, None, hf_token.as_deref()).await?;
+    if let Some(err) = hf_http_error(resp.status().as_u16(), &url) {
+        return Err(err);
+    }
+    if !resp.status().is_success() {
+        bail!("Hugging Face search returned HTTP {}", resp.status());
+    }
+    let arr: Vec<Value> = resp.json().await?;
+    let mut repos = Vec::new();
+    for item in arr {
+        let Some(id) = item["id"].as_str().or_else(|| item["modelId"].as_str()) else {
+            continue;
+        };
+        let downloads = item["downloads"].as_u64().unwrap_or(0);
+        let has_vision_tag = item["tags"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+            .any(|t| {
+                let tl = t.to_ascii_lowercase();
+                tl.contains("vision") || tl.contains("image-text-to-text") || tl.contains("multimodal")
+            });
+        repos.push(HfRepo {
+            id: id.to_string(),
+            downloads,
+            has_vision_tag,
+        });
+    }
+    Ok(repos)
+}
+
+pub fn parse_hf_repo_files(repo_id: &str, entries: &[Value]) -> HfRepoFiles {
+    let mut ggufs = Vec::new();
+    let mut mmprojs = Vec::new();
+
+    for entry in entries {
+        if entry["type"].as_str() != Some("file") {
+            continue;
+        }
+        let Some(path) = entry["path"].as_str() else {
+            continue;
+        };
+        let lower = path.to_ascii_lowercase();
+        if !lower.ends_with(".gguf") {
+            continue;
+        }
+        let size_bytes = entry["size"].as_u64().unwrap_or(0);
+        let file = HfFile {
+            path: path.to_string(),
+            size_bytes,
+        };
+        let base = path.rsplit('/').next().unwrap_or(path).to_ascii_lowercase();
+        if base.contains("mmproj") {
+            mmprojs.push(file);
+        } else {
+            ggufs.push(file);
+        }
+    }
+
+    let quant_rank = |p: &str| -> u8 {
+        let l = p.to_ascii_lowercase();
+        if l.contains("q4_k_m") {
+            0
+        } else if l.contains("q4_k_s") {
+            1
+        } else if l.contains("q5_k_m") {
+            2
+        } else if l.contains("q8_0") {
+            3
+        } else if l.contains("q6_k") {
+            4
+        } else {
+            5
+        }
+    };
+    ggufs.sort_by(|a, b| quant_rank(&a.path).cmp(&quant_rank(&b.path)).then(a.path.cmp(&b.path)));
+
+    let mmproj_rank = |p: &str| -> u8 {
+        let l = p.to_ascii_lowercase();
+        if l.contains("q8_0") {
+            0
+        } else if l.contains("f16") {
+            1
+        } else if l.contains("bf16") {
+            2
+        } else if l.contains("f32") {
+            3
+        } else {
+            4
+        }
+    };
+    mmprojs.sort_by(|a, b| mmproj_rank(&a.path).cmp(&mmproj_rank(&b.path)).then(a.path.cmp(&b.path)));
+
+    HfRepoFiles {
+        repo_id: repo_id.to_string(),
+        ggufs,
+        best_mmproj: mmprojs.into_iter().next(),
+    }
+}
+
+pub async fn fetch_hf_repo_files(repo_id: &str) -> Result<HfRepoFiles> {
+    let url = format!("https://huggingface.co/api/models/{repo_id}/tree/main");
+    let hf_token = resolve_hf_token_for(&url).await;
+    let resp = send_with_hf_auth(&url, None, hf_token.as_deref()).await?;
+    if let Some(err) = hf_http_error(resp.status().as_u16(), &url) {
+        return Err(err);
+    }
+    if !resp.status().is_success() {
+        bail!("Hugging Face repo '{repo_id}' returned HTTP {}", resp.status());
+    }
+    let entries: Vec<Value> = resp.json().await?;
+    Ok(parse_hf_repo_files(repo_id, &entries))
+}
+
+pub async fn download_hf_model_progress(
+    cfg: &AppConfig,
+    repo_id: &str,
+    gguf_path: &str,
+    mmproj_path: Option<&str>,
+    tx: &tokio::sync::mpsc::UnboundedSender<ProgressMsg>,
+) -> Result<String> {
+    let fname = gguf_path.rsplit('/').next().unwrap_or(gguf_path);
+    let url = format!("https://huggingface.co/{repo_id}/resolve/main/{gguf_path}");
+    let _ = tx.send(ProgressMsg::Log(format!("Downloading {repo_id}/{gguf_path}")));
+    download_resumable_progress(&url, &cfg.models_dir.join(fname), tx).await?;
+
+    let mut note = String::new();
+    if let Some(mmp) = mmproj_path {
+        let mmp_url = format!("https://huggingface.co/{repo_id}/resolve/main/{mmp}");
+        let mmp_dest = cfg.models_dir.join(format!("mmproj-{fname}"));
+        let _ = tx.send(ProgressMsg::Log(format!("Auto-downloading vision projector {mmp}")));
+        download_resumable_progress(&mmp_url, &mmp_dest, tx).await?;
+        note = " (+ vision mmproj)".into();
+    }
+
+    write_config(cfg)?;
+    Ok(format!("Downloaded {fname}{note}. Ready in Installed models."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn test_parse_hf_repo_files_auto_selects_mmproj_and_q4() {
+        let entries = vec![
+            json!({"type": "file", "path": "README.md", "size": 1000}),
+            json!({"type": "file", "path": "Qwen3.5-4B-Q8_0.gguf", "size": 4_500_000_000u64}),
+            json!({"type": "file", "path": "Qwen3.5-4B-Q4_K_M.gguf", "size": 2_700_000_000u64}),
+            json!({"type": "file", "path": "mmproj-F16.gguf", "size": 800_000_000u64}),
+            json!({"type": "file", "path": "mmproj-Q8_0.gguf", "size": 450_000_000u64}),
+        ];
+        let parsed = parse_hf_repo_files("unsloth/Qwen3.5-4B-GGUF", &entries);
+        assert_eq!(parsed.ggufs.len(), 2);
+        assert_eq!(parsed.ggufs[0].path, "Qwen3.5-4B-Q4_K_M.gguf");
+        assert_eq!(parsed.best_mmproj.unwrap().path, "mmproj-Q8_0.gguf");
+    }
+
+    #[tokio::test]
+    async fn test_hf_redirect_strips_bearer_token_and_surfaces_401_403_429() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+        // CDN server (different origin) that must NOT receive Authorization header
+        let cdn = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let cdn_addr = cdn.local_addr().unwrap();
+        let cdn_saw_auth = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let cdn_saw_auth_c = cdn_saw_auth.clone();
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = cdn.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                if req.contains("authorization:") {
+                    cdn_saw_auth_c.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                let body = "ok-cdn";
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        // HF origin server that expects Bearer token and redirects to CDN
+        let hf_srv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let hf_addr = hf_srv.local_addr().unwrap();
+        let hf_url = format!("http://{hf_addr}");
+        std::env::set_var("LLM_TEST_HF", &hf_url);
+
+        let hf_saw_auth = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let hf_saw_auth_c = hf_saw_auth.clone();
+        tokio::spawn(async move {
+            if let Ok((mut s, _)) = hf_srv.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = s.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+                if req.contains("authorization: bearer hf_secret_test") {
+                    hf_saw_auth_c.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nlocation: http://{cdn_addr}/blob\r\ncontent-length: 0\r\nconnection: close\r\n\r\n"
+                );
+                let _ = s.write_all(resp.as_bytes()).await;
+            }
+        });
+
+        let resp = send_with_hf_auth(&format!("{hf_url}/resolve/main/model.gguf"), None, Some("hf_secret_test"))
+            .await
+            .unwrap();
+        assert_eq!(resp.status().as_u16(), 200);
+        assert!(hf_saw_auth.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(!cdn_saw_auth.load(std::sync::atomic::Ordering::SeqCst));
+
+        assert!(hf_http_error(401, "https://huggingface.co/x").unwrap().to_string().contains("llm hf login"));
+        assert!(hf_http_error(403, "https://huggingface.co/x").unwrap().to_string().contains("license"));
+        assert!(hf_http_error(429, "https://huggingface.co/x").unwrap().to_string().contains("rate limits"));
+    }
 }

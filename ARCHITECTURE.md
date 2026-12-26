@@ -63,10 +63,14 @@ src/
 ├── explain.rs         Regex error classifier with catalog-aware vision fixes
 ├── orphans.rs         Read-only GGUF metadata parser, SHA-256 duplicate finder,
 │                      projector ownership matcher & Ollama store inspector
-├── agent.rs           MCP client, x402 (Bitcoin Lightning) terms and proofs, wallet command,
-│                      plain Lightning invoices, QR codes (tests in agent/tests.rs)
+├── agent.rs           MCP client, x402/L402/Cashu NUT-24 terms & proofs, OptionalTip/402
+│   ├── cashu.rs       External `LLM_CASHU_COMMAND` & `LLM_CASHU_BALANCE_COMMAND` runner
+│   ├── guardrails.rs  Spend caps, mint/host allowlists, `agent-spend.json`, `agent-payments.jsonl`
+│   ├── metrics.rs     Optional Prometheus `/metrics` endpoint (`LLM_AGENT_METRICS_ADDR`)
+│   └── tests.rs       Mock MCP server tests for x402, OptionalTip, 402 retry, and caps
 ├── github.rs          Publishing the public key to a gist: OAuth device flow or `gh`
 │                      (tests in github/tests.rs)
+├── hf.rs              Hugging Face OAuth (RFC 7591 dynamic registration, PKCE, Device Flow, refresh renewal)
 ├── identity.rs        The agent's signing key, public key file and HTTP Message Signatures
 │                      (tests in identity/tests.rs)
 └── tui/
@@ -114,7 +118,11 @@ $LLM_HOME/ (default: ~/llm)
 ├── agent-keys-public.json      its public key (JWK Set), ready to publish
 ├── agent-address               https address where that file is published
 ├── agent-gist.json             the gist that holds it, updated when the key changes
+├── agent-spend.json            persisted UTC daily spend totals for autonomous guardrails
+├── agent-payments.jsonl        redacted JSONL audit log of 402/tip decisions
 ├── github-token.json           GitHub sign-in for gists (chmod 0600), until sign-out
+├── hf-client.json              cached RFC 7591 dynamic OAuth client registration (chmod 0600)
+├── hf-token.json               Hugging Face OAuth token (chmod 0600), until `llm hf logout`
 ├── no-key                      presence disables API key auth
 ├── analyses/
 │   └── analysis_YYYYMMDD_HHMMSS.md
@@ -159,10 +167,9 @@ While the TUI is running in alternate-screen/raw mode, any direct write to `stdo
 
 ## Agent Payments (`src/agent.rs`)
 
-- **Protocol:** x402 v2, scheme `exact` on Bitcoin Lightning. The shared `mcp-open-access` crate reads the terms and checks them against the call; the same crate makes them on Agent News' side.
-- **Flow:** call → the site answers with an invoice bound to this call → checks → you say `y` → the wallet command pays and prints the preimage → the same call again with the proof in `_meta["x402/payment"]` → the site's receipt.
-- **Money rules:** testnet3 unless mainnet is named, and a misspelt network is never mainnet. Only `y` pays; `Enter` doesn't. A payment on its way can't be cancelled from here. A proof goes only to the site it was made for (no redirects), is kept until that site answers on it, and is never printed.
-- **No keys:** the wallet is another program (`LLM_PAY_COMMAND`, started without a shell, its output captured) or the user's phone.
+- **Protocol:** `mcp-open-access` `0.6.0` supporting x402 v2 (`exact` on `lnbtc`), L402, and Cashu NUT-24 (`X-Cashu`, `OptionalTip` via `X-Payment-Tip: optional` + `POST /tip`).
+- **Flow:** Interactive mode prompts `y/N` before paying. Autonomous mode (`LLM_AUTO_PAY_402` / `LLM_AUTO_TIP`, default `false`) enforces `Guardrails` (per-request, per-session, UTC daily cap in `agent-spend.json`, `LLM_ALLOWED_MINTS`, `LLM_ALLOWED_HOSTS`) before invoking `LLM_CASHU_COMMAND` or `LLM_PAY_COMMAND`, retries `402` at most once (never double-paying on `5xx`), and records redacted decisions in `agent-payments.jsonl` and optional Prometheus `/metrics` (`LLM_AGENT_METRICS_ADDR`).
+- **No keys:** the app holds no money or wallet keys; all wallet execution is delegated to external commands (`LLM_PAY_COMMAND`, `LLM_CASHU_COMMAND`, `LLM_CASHU_BALANCE_COMMAND`) without a shell.
 
 ## Agent Identity (`src/identity.rs`)
 
