@@ -27,6 +27,7 @@ use crate::tui::tabs::logs::{LogsState, LogsSubView};
 use crate::tui::tabs::models::{ModelsState, ModelsSubView};
 use crate::tui::tabs::settings::SettingsState;
 use crate::tui::text::TextInput;
+use crate::video_maker::{resolve_ws_url, AvatarMode, SentenceChunker, VideoMakerClient};
 use crate::watch;
 use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -242,6 +243,7 @@ pub struct App {
     pub bench_eval: BenchEvalState,
     pub settings: SettingsState,
     pub agent: AgentState,
+    pub video_maker: VideoMakerClient,
 
     // Suspend request for interactive sudo (gpu_on) outside raw mode
     pub suspend_request: Option<PendingGpuAction>,
@@ -273,6 +275,17 @@ impl App {
         if let Some(latest) = load_latest_chat_session(&cfg.llm_home) {
             chat.restore_session(latest);
         }
+        let ws_url = resolve_ws_url(&cfg);
+        let (vm_err_tx, mut vm_err_rx) = mpsc::unbounded_channel::<String>();
+        let video_maker = VideoMakerClient::spawn(ws_url, Some(vm_err_tx));
+        if let Ok(handle) = tokio::runtime::Handle::try_current() {
+            let tx_vm = event_tx.clone();
+            handle.spawn(async move {
+                while let Some(err) = vm_err_rx.recv().await {
+                    let _ = tx_vm.send(AppEvent::VideoMakerError(err));
+                }
+            });
+        }
         Self {
             cfg,
             api,
@@ -291,6 +304,7 @@ impl App {
             bench_eval: BenchEvalState::new(def_model),
             settings: SettingsState::default(),
             agent: AgentState::default(),
+            video_maker,
             suspend_request: None,
             server_child: None,
             install_handle: None,
@@ -1081,6 +1095,91 @@ impl App {
             self.export_current_chat_markdown(custom);
             return;
         }
+        if raw == "/avatar" || raw.starts_with("/avatar ") {
+            let arg = raw.strip_prefix("/avatar").unwrap_or("").trim().to_ascii_lowercase();
+            self.chat.avatar_enabled = match arg.as_str() {
+                "on" | "1" | "true" => true,
+                "off" | "0" | "false" => false,
+                _ => !self.chat.avatar_enabled,
+            };
+            self.chat.history.push(ChatMessage {
+                role: ChatRole::Notice,
+                content: format!(
+                    "(video-maker avatar: {} · ws: {})",
+                    if self.chat.avatar_enabled { "ON" } else { "OFF" },
+                    self.video_maker.ws_url
+                ),
+            });
+            return;
+        }
+        if raw == "/mode" || raw.starts_with("/mode ") {
+            let arg = raw.strip_prefix("/mode").unwrap_or("").trim().to_ascii_lowercase();
+            match arg.as_str() {
+                "llm" | "chat" => self.chat.avatar_mode = AvatarMode::Llm,
+                "repeat" | "promo" | "script" => self.chat.avatar_mode = AvatarMode::Repeat,
+                _ => self.chat.avatar_mode.toggle(),
+            }
+            self.chat.history.push(ChatMessage {
+                role: ChatRole::Notice,
+                content: format!("(avatar mode: {})", self.chat.avatar_mode.label()),
+            });
+            return;
+        }
+        if raw == "/record" || raw.starts_with("/record ") {
+            let arg = raw.strip_prefix("/record").unwrap_or("").trim().to_ascii_lowercase();
+            self.chat.avatar_record = match arg.as_str() {
+                "on" | "1" | "true" => true,
+                "off" | "0" | "false" => false,
+                _ => !self.chat.avatar_record,
+            };
+            self.chat.history.push(ChatMessage {
+                role: ChatRole::Notice,
+                content: format!(
+                    "(video-maker record: {})",
+                    if self.chat.avatar_record { "ON" } else { "OFF" }
+                ),
+            });
+            return;
+        }
+        if raw == "/lang" || raw.starts_with("/lang ") {
+            let arg = raw.strip_prefix("/lang").unwrap_or("").trim().to_ascii_lowercase();
+            if matches!(arg.as_str(), "en" | "ja" | "fr") {
+                self.chat.avatar_lang = arg;
+                self.chat.history.push(ChatMessage {
+                    role: ChatRole::Notice,
+                    content: format!("(avatar lang: {})", self.chat.avatar_lang),
+                });
+            } else {
+                self.chat.history.push(ChatMessage {
+                    role: ChatRole::Notice,
+                    content: "Usage: /lang <en|ja|fr>".into(),
+                });
+            }
+            return;
+        }
+        if raw == "/voice" || raw.starts_with("/voice ") {
+            let arg = raw.strip_prefix("/voice").unwrap_or("").trim();
+            if arg.is_empty() || arg.eq_ignore_ascii_case("off") || arg.eq_ignore_ascii_case("none") {
+                self.chat.avatar_voice = None;
+            } else {
+                self.chat.avatar_voice = Some(arg.to_string());
+            }
+            self.chat.history.push(ChatMessage {
+                role: ChatRole::Notice,
+                content: format!(
+                    "(avatar voice: {})",
+                    self.chat.avatar_voice.as_deref().unwrap_or("default")
+                ),
+            });
+            return;
+        }
+        if let Some(script) = raw.strip_prefix("/repeat ") {
+            let script = script.trim();
+            if !script.is_empty() {
+                self.send_repeat_to_video_maker(script);
+                return;
+            }
+        }
         match raw.as_str() {
             "exit" | "quit" => {
                 self.mode = InputMode::Normal;
@@ -1207,7 +1306,37 @@ impl App {
         self.dispatch_chat_prompt(raw);
     }
 
+    fn send_repeat_to_video_maker(&mut self, text: &str) {
+        let turn_id = uuid::Uuid::new_v4().to_string();
+        let chunks = SentenceChunker::chunk_text(text);
+        let count = chunks.len();
+        for chunk in chunks {
+            self.video_maker.send_speak(
+                &turn_id,
+                AvatarMode::Repeat,
+                self.chat.avatar_record,
+                chunk,
+                &self.chat.avatar_lang,
+                self.chat.avatar_voice.as_deref(),
+            );
+        }
+        self.video_maker.send_end_turn(&turn_id);
+        self.chat.history.push(ChatMessage {
+            role: ChatRole::Notice,
+            content: format!(
+                "(sent {count} chunk{} to video-maker [repeat{}])",
+                if count == 1 { "" } else { "s" },
+                if self.chat.avatar_record { " · REC" } else { "" }
+            ),
+        });
+    }
+
     fn dispatch_chat_prompt(&mut self, raw: String) {
+        if self.chat.avatar_enabled && self.chat.avatar_mode == AvatarMode::Repeat {
+            self.send_repeat_to_video_maker(&raw);
+            return;
+        }
+
         self.chat.streaming = true;
         self.chat.stream_status = "waiting for server...".into();
         self.chat.live_reasoning.clear();
@@ -1292,14 +1421,49 @@ impl App {
         });
         let api = self.api.clone();
         let tx = self.event_tx.clone();
+        let avatar_enabled = self.chat.avatar_enabled;
+        let avatar_record = self.chat.avatar_record;
+        let avatar_lang = self.chat.avatar_lang.clone();
+        let avatar_voice = self.chat.avatar_voice.clone();
+        let turn_id = uuid::Uuid::new_v4().to_string();
+        self.chat.active_turn_id = if avatar_enabled { Some(turn_id.clone()) } else { None };
+        let vm = self.video_maker.clone();
         self.chat_handle = Some(tokio::spawn(async move {
             let tx_ev = tx.clone();
+            let mut chunker = SentenceChunker::new();
             let res = api
-                .stream_chat_with_events(body, move |ev| {
+                .stream_chat_with_events(body, |ev| {
+                    if avatar_enabled {
+                        if let StreamEvent::ContentDelta(ref delta) = ev {
+                            for sentence in chunker.push_delta(delta) {
+                                vm.send_speak(
+                                    &turn_id,
+                                    AvatarMode::Llm,
+                                    avatar_record,
+                                    sentence,
+                                    &avatar_lang,
+                                    avatar_voice.as_deref(),
+                                );
+                            }
+                        }
+                    }
                     let _ = tx_ev.send(AppEvent::ChatStream(ev));
                 })
                 .await
                 .map_err(|e| e.to_string());
+            if avatar_enabled {
+                if let Some(rest) = chunker.flush_remaining() {
+                    vm.send_speak(
+                        &turn_id,
+                        AvatarMode::Llm,
+                        avatar_record,
+                        rest,
+                        &avatar_lang,
+                        avatar_voice.as_deref(),
+                    );
+                }
+                vm.send_end_turn(&turn_id);
+            }
             let _ = tx.send(AppEvent::ChatDone(res));
         }));
     }
@@ -2325,6 +2489,7 @@ impl App {
             },
             AppEvent::ChatDone(res) => {
                 self.chat.streaming = false;
+                self.chat.active_turn_id = None;
                 self.chat_handle = None;
                 let live_r = std::mem::take(&mut self.chat.live_reasoning);
                 let live_a = std::mem::take(&mut self.chat.live_answer);
@@ -2381,6 +2546,9 @@ impl App {
             }
             AppEvent::MercariImagesRefetched(imgs) => {
                 self.chat.apply_mercari_images(imgs);
+            }
+            AppEvent::VideoMakerError(err) => {
+                self.toast(err, ToastKind::Warn);
             }
             AppEvent::WatchItem(entry) => {
                 if self.logs.watch_entries.len() >= 500 {
@@ -3564,6 +3732,11 @@ impl App {
             if let Some(h) = self.chat_handle.take() {
                 h.abort();
             }
+            if self.chat.avatar_enabled {
+                if let Some(tid) = self.chat.active_turn_id.take() {
+                    self.video_maker.send_interrupt(&tid);
+                }
+            }
             self.chat.streaming = false;
         }
         save_chat_session(&self.cfg.llm_home, &self.chat);
@@ -3691,6 +3864,35 @@ impl App {
             KeyCode::Char('R') => {
                 self.chat.show_reasoning = !self.chat.show_reasoning;
             }
+            KeyCode::Char('A') => {
+                self.chat.avatar_enabled = !self.chat.avatar_enabled;
+                self.toast(
+                    if self.chat.avatar_enabled {
+                        format!("video-maker avatar ON ({})", self.video_maker.ws_url)
+                    } else {
+                        "video-maker avatar OFF".into()
+                    },
+                    ToastKind::Info,
+                );
+            }
+            KeyCode::Char('M') => {
+                self.chat.avatar_mode.toggle();
+                self.toast(
+                    format!("Avatar mode: {}", self.chat.avatar_mode.label()),
+                    ToastKind::Info,
+                );
+            }
+            KeyCode::Char('W') => {
+                self.chat.avatar_record = !self.chat.avatar_record;
+                self.toast(
+                    if self.chat.avatar_record {
+                        "video-maker record ON"
+                    } else {
+                        "video-maker record OFF"
+                    },
+                    ToastKind::Info,
+                );
+            }
             KeyCode::Up | KeyCode::Char('k') => {
                 self.chat.scroll_from_bottom = self.chat.scroll_from_bottom.saturating_add(2);
             }
@@ -3782,6 +3984,11 @@ impl App {
                 if self.chat.streaming {
                     if let Some(h) = self.chat_handle.take() {
                         h.abort();
+                    }
+                    if self.chat.avatar_enabled {
+                        if let Some(tid) = self.chat.active_turn_id.take() {
+                            self.video_maker.send_interrupt(&tid);
+                        }
                     }
                     self.chat.streaming = false;
                     self.chat.api_messages.pop();

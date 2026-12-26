@@ -20,7 +20,7 @@ use mcp_open_access::protocols::x402::{HEADER_PAYMENT_RESPONSE, X402SettlementRe
 use rand::RngCore;
 use serde_json::{Value, json};
 
-use crate::pay402::wallets::{
+use crate::wallets::{
     CashuPaymentExecutor, LightningPaymentExecutor, X402SignerExecutor,
 };
 

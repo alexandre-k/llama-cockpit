@@ -1,5 +1,5 @@
 [workspace]
-members = [".", "crates/mercari-mcp"]
+members = [".", "crates/mercari-mcp", "crates/pay402", "crates/agent-guardrails", "crates/hf-oauth", "crates/agent-identity"]
 resolver = "2"
 
 [package]
@@ -18,6 +18,8 @@ name = "llm"
 path = "src/main.rs"
 
 [dependencies]
+agent-guardrails = { path = "crates/agent-guardrails" }
+agent-identity = { path = "crates/agent-identity" }
 anyhow = "1.0"
 base64 = "0.22"
 cdk = { version = "0.18", default-features = false, features = ["wallet"] }
@@ -29,12 +31,14 @@ dirs = "5.0"
 flate2 = "1.0"
 futures-util = "0.3"
 gentle-crawl = "0.2.1"
+hf-oauth = { path = "crates/hf-oauth" }
 hex = "0.4"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "tiff"] }
 libc = "0.2"
 lightning-invoice = "0.34"
 # Multi-protocol HTTP 402 client + legacy x402-lightning for src/agent.rs (no server/axum).
 mcp-open-access = { git = "https://github.com/alexandre-k/mcp-open-access", rev = "845ca5c91e740c3c2936419bfcd77a9c3ca05456", default-features = false, features = ["client", "x402", "l402", "mpp", "cashu", "reqwest", "mcp", "x402-lightning"] }
+pay402 = { path = "crates/pay402" }
 url = "2"
 ed25519-dalek = { version = "3", default-features = false, features = ["zeroize"] }
 qrcode = { version = "0.15", default-features = false }
@@ -47,6 +51,8 @@ serde_json = "1.0"
 sha2 = "0.10"
 tar = "0.4"
 tokio = { version = "1.40", features = ["macros", "rt-multi-thread", "process", "signal", "time", "io-util", "io-std", "net", "fs", "sync"] }
+tokio-tungstenite = "0.26"
+uuid = { version = "1", features = ["v4"] }
 
 [dev-dependencies]
 # Make and sign test invoices as a Lightning node does.

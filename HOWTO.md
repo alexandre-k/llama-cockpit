@@ -290,26 +290,95 @@ Jump straight to any tab with `llm tui --tab dashboard|models|chat|logs|analyze|
 | `Ctrl+C` | Immediate clean shutdown |
 | `Esc` | Exit `Editing` mode, close modal, or cancel active task |
 
-### Per-Tab Keys (`Normal` mode)
+### 1. Dashboard
 
-- **1 Dashboard:** `s` Start · `S` Start `--update` · `x` Stop owned server · `I` Install · `u` Update · `d` Diag modal · `l` Toggle log drawer · `r` Refresh · `j`/`k` Scroll.
-- **2 Models:** `h`/`l` or `←`/`→` switch Installed / Catalog / HuggingFace / Cleanup · `X` Cancel download.
-  - *Installed:* `j`/`k` Select · `d` Set default · `c` Edit ctx modal · `v` Download missing `mmproj` · `r` Rescan & regen `config.yaml`.
-  - *Catalog:* `j`/`k` Select · `/` Filter (`Editing`) · `v` Toggle `--vision` · `Enter`/`a` Download · `4` Shortcut `add-4b`.
-  - *HuggingFace:* `/` Search GGUF repos (`Editing`, `Enter` searches) · `Space` Switch Repos/Files · `Enter` Load repo files or download selected GGUF (auto-downloads best `mmproj` vision file if present).
-  - *Cleanup:* `j`/`k` Scroll · `m` View suggested `mv` commands · `r` Rescan.
-- **3 Chat:** `i`/`Enter` Edit composer · `m` Model picker · `t` Toggle `:fast` · `R` Toggle reasoning display · `Ctrl+L` Reset · `j`/`k` Scroll · `Esc` Cancel stream.
-  - *In composer (`Editing`):* `Enter` Send · `Shift+Enter`/`Alt+Enter` Newline · `Esc` Normal mode (or cancel stream).
-- **4 Logs:** `w` Watch · `e` Errors · `h` History/Show.
-  - *Watch:* `p` Pause/resume · `j`/`k` Move · `Enter` Jump to `#ID` in History/Show.
-  - *Errors:* `+`/`-` Limit (`--last N`) · `W` Toggle live watch · `r` Refresh · `j`/`k` Scroll.
-  - *History/Show:* `Space` Switch list/detail focus · `F` Follow · `H` History toggle · `R` Reasoning toggle · `g`/`G` Top/last · `r` Refresh · `j`/`k` Move/scroll.
-- **5 Analyze/OCR:** `a` Analyze · `o` OCR · `j`/`k` Select field · `Enter`/`i` Edit field (`Editing`) · `Space` Cycle/toggle · `m` Model picker · `R` Run · `J`/`K` Scroll output · `Esc` Cancel.
-- **6 Bench/Eval:** `b` Bench · `e` Eval.
-  - *Bench:* `m` Model picker · `r`/`Enter` Run · `Esc` Cancel.
-  - *Eval:* `s` Cycle suite · `J` Judge picker · `f` Toggle `--fast` · `N` Toggle `--no-run` · `S` Toggle `--step` · `v` Switch config section · `h`/`l` Move cursor · `Space` Toggle model/pair · `r` Run · `j`/`k` Scroll items · `Esc` Stop & write report. *(During `--step` pause: `Enter` next test, `Esc` stop & write report.)*
-- **7 Settings:** `v` Reveal/mask API key · `o` Turn on · `f` Turn off (confirm) · `n` Rotate key (confirm) · `r` Regenerate `config.yaml` & `models.txt`.
-- **8 Agent:** `w` Switch `Tools` / `News Reader (auto-tip)` · `r` Load tools or refresh news · `j`/`k` Select · `Enter` Call tool or read & auto-tip story · `e` Edit arguments · `p` Pay with your wallet command (then only `y` pays), or send a proof again · `Q` QR code · `i` Paste a preimage · `n` Switch testnet3/mainnet · `u` Edit the site · `s` Sign the calls (off / on / wrong on purpose) · `g` Make a signing key · `P` Publish it to a GitHub gist (then only `y` does) · `a` Its address, if you publish it yourself · `Home`/`End` First/last tool · `J`/`K` Scroll · `Esc` Stop (not while a payment is on its way).
+| Key | Action |
+| --- | --- |
+| `s` | Start `llama-swap` |
+| `S` | Start `llama-swap` with `--update` |
+| `x` | Stop TUI-owned server (`SIGTERM`) |
+| `I` | Install `llama.cpp` + `llama-swap` |
+| `u` | Update `llama.cpp` + `llama-swap` |
+| `d` | Open `diag` (GPU / releases) modal |
+| `l` | Toggle server log drawer |
+| `r` | Refresh status |
+| `j` / `k` or `↓` / `↑` | Scroll |
+
+### 2. Models
+
+**Shared across sub-views:** `h` / `l` or `←` / `→` switch `Installed` / `Catalog` / `HuggingFace` / `Cleanup` · `X` cancel active download.
+
+- **Installed:** `j`/`k` or `↓`/`↑` select · `d` set default model · `c` edit context size modal · `v` download missing `mmproj` · `r` rescan & regenerate `config.yaml`.
+- **Catalog:** `j`/`k` or `↓`/`↑` select · `/` filter (`Editing`) · `v` toggle `--vision` · `Enter`/`a` download · `4` shortcut `add-4b` · `c` copy model summary/URL.
+- **HuggingFace:**
+  - `/` search GGUF repos (`Editing`, `Enter` searches)
+  - `Space` switch focus between Repos and Files
+  - `j`/`k` or `↓`/`↑` select repo or file
+  - `Enter`/`a` load repo files or download selected GGUF (auto-downloads best `mmproj` if present)
+  - `r` run AI recommendation on repos or files
+  - `t` toggle HF AI search & advisor ON/OFF
+  - `s` cycle repository sort order
+  - `m` pick HF advisor model
+  - `x` toggle repo/file for AI comparison · `C` compare selected models with AI
+  - `c` copy selected repo/file info
+  - `J`/`K` scroll AI advisor panel
+  - `X`/`Esc` cancel running AI search/recommendation
+- **Cleanup:** `j`/`k` or `↓`/`↑` scroll · `r` rescan models directory.
+
+### 3. Chat
+
+**Normal mode:**
+- `i` / `Enter` enter composer (`Editing`) · `m` model picker · `t` toggle `:fast` · `R` toggle reasoning/details
+- `n` / `Ctrl+L` start new chat session · `r` retry last user message · `[` / `]` switch saved sessions · `H` open chat history modal · `E` export chat to Markdown
+- `j`/`k` or `↑`/`↓` / `PgUp`/`PgDn` scroll transcript
+- `h`/`l` or `←`/`→` select Mercari card · `z` zoom Mercari card · `o` open Mercari/last URL in browser · `c` copy Mercari URL · `p` open Mercari picture · `v` toggle Mercari overview
+- `A` toggle `video-maker` WebSocket avatar bridge · `M` toggle `LLM` ↔ `REPEAT` mode · `W` toggle `record` (`[REC]`)
+- `Esc` cancel active stream (and send `interrupt` if avatar bridge is ON)
+
+**Composer (`Editing` mode):**
+- `Enter` send · `Shift+Enter` / `Alt+Enter` newline · `Tab` autocomplete `@mercari`/`@doctor` & `/` commands · `Ctrl+L` new session · `Esc` return to `Normal` mode
+- Slash commands: `/fast`, `/think`, `/reset`, `/new`, `/retry`, `/stats`, `/history`, `/export [path]`, `/avatar [on|off]`, `/mode [llm|repeat]`, `/record [on|off]`, `/lang <en|ja|fr>`, `/voice <name|off>`, `/repeat <text>`, `exit`/`quit`
+
+### 4. Logs
+
+**Switch sub-view:** `w` Watch · `e` Errors · `h` History/Show.
+
+- **Watch:** `p` pause/resume · `j`/`k` or `↓`/`↑` move · `Enter` jump to `#ID` in History/Show.
+- **Errors:** `+`/`=`/`-` adjust limit (`--last N`) · `W` toggle live watch · `r` refresh · `j`/`k` or `↓`/`↑` scroll.
+- **History/Show:** `Space` switch list/detail focus · `F` toggle follow · `H` toggle history · `R` toggle reasoning · `g`/`G` top/last · `r` refresh · `j`/`k` or `↓`/`↑` move/scroll.
+
+### 5. Analyze / OCR
+
+**Switch sub-view:** `a` Analyze · `o` OCR · `Esc` cancel running job.
+
+- **Analyze:** `j`/`k` or `↓`/`↑` select field · `Enter`/`i` edit field (`Editing`) or toggle/run · `Space` cycle language or toggle `--fast` / `--show-thinking` · `m` model picker · `R` run · `J`/`K` scroll output.
+- **OCR:** `j`/`k` or `↓`/`↑` select field · `Enter`/`i` edit field (`Editing`) or cycle mode/run · `Space` cycle OCR mode (`text`/`formula`/`table`/`latex`) · `m` model picker · `R` run · `J`/`K` scroll output.
+
+### 6. Bench / Eval
+
+**Switch sub-view:** `b` Bench · `e` Eval.
+
+- **Bench:** `m` model picker · `r`/`Enter` run · `Esc` cancel.
+- **Eval:** `s` cycle suite · `J` judge model picker · `f` toggle `--fast` · `N` toggle `--no-run` · `S` toggle `--step` · `v` switch config section · `h`/`l` or `←`/`→` move cursor · `Space` toggle model/pair · `r` run · `j`/`k` or `↓`/`↑` scroll · `Esc` stop & write report. *(During `--step` pause: `Enter` next test, `Esc` stop & write report.)*
+
+### 7. Settings
+
+| Key | Action |
+| --- | --- |
+| `v` | Reveal/mask API key |
+| `b` | Edit browser command modal |
+| `o` | Turn API key on |
+| `f` | Turn API key off (confirm) |
+| `n` | Rotate API key (confirm) |
+| `r` | Regenerate `config.yaml` & `models.txt` |
+
+### 8. Agent
+
+**Views & navigation:** `w` cycle `Tools` / `News Reader` / `Payments` · `L` toggle payment log · `r` load tools / refresh news / refresh payments · `j`/`k` or `↓`/`↑` select · `Home`/`End` first/last tool · `J`/`K` or `PgUp`/`PgDn` scroll · `Esc` stop active request (not while a wallet payment is in flight).
+
+- **Tools & MCP:** `u` edit server URL · `e` edit arguments · `Enter`/`c` call selected tool · `d` discover tools on site · `D` edit discovery site · `[` / `]` cycle discovered tools · `p` pay with wallet command (confirm with `y`) or retry proof · `Q` show Lightning/Cashu QR · `i` paste preimage · `n` switch `testnet3`/`mainnet`.
+- **Identity (`web-bot-auth`):** `s` cycle signing (`off` / `on` / `wrong on purpose`) · `g` generate Ed25519 key · `x` disable signing · `P` publish public key to GitHub Gist (confirm with `y`) · `a` copy/show agent address.
+- **News Reader:** `r` fetch news · `j`/`k` select story · `Enter` read & auto-tip story.
 
 ## 10. Troubleshooting
 

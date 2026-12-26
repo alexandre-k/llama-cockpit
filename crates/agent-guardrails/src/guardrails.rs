@@ -31,7 +31,7 @@ impl Default for Guardrails {
             max_sats_per_request: DEFAULT_MAX_SATS_PER_REQUEST,
             max_sats_per_session: DEFAULT_MAX_SATS_PER_SESSION,
             max_sats_per_day: DEFAULT_MAX_SATS_PER_DAY,
-            allowed_mints: vec![crate::agent::wallet::DEFAULT_CASHU_MINT.to_string()],
+            allowed_mints: vec![crate::wallet::DEFAULT_CASHU_MINT.to_string()],
             allowed_hosts: Vec::new(),
         }
     }

@@ -15,9 +15,9 @@ mod mercari;
 mod monitor;
 mod ocr;
 mod orphans;
-mod pay402;
 mod show;
 mod tui;
+mod video_maker;
 mod watch;
 
 use api::ApiClient;

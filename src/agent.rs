@@ -10,11 +10,8 @@
 //! The app never holds money or a wallet key. It runs a command of yours (`LLM_PAY_COMMAND`), or shows the
 //! invoice and takes the preimage that your wallet gives you. Test money (testnet3) unless you say mainnet.
 
-pub mod cashu;
+pub use agent_guardrails::{cashu, guardrails, metrics, wallet};
 pub mod discover;
-pub mod guardrails;
-pub mod metrics;
-pub mod wallet;
 
 use crate::config::{say, warn};
 use crate::identity::{self, Signer};

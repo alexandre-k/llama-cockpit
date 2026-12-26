@@ -23,12 +23,12 @@ use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragra
 use ratatui::{Frame, Terminal};
 use tokio::sync::mpsc;
 
-use crate::pay402::Pay402Args;
-use crate::pay402::client::{
+use crate::Pay402Args;
+use crate::client::{
     InitialOutcome, InspectedChallenge, Pay402Config, Pay402Session, ParsedReceipt, PolicyVerdict,
     RetryOutcome, SessionLedger, SharedInvoiceSummary,
 };
-use crate::pay402::wallets::{
+use crate::wallets::{
     CommandLightningWallet, ConfigurableCashuWallet, MockLightningWallet, PhoenixdLightningWallet,
 };
 

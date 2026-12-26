@@ -1,0 +1,20 @@
+[package]
+name = "mercari-mcp"
+version = "0.1.0"
+edition = "2021"
+description = "Independent MCP (Model Context Protocol) stdio server for Mercari Japan (jp.mercari.com) with RFC 9449 DPoP ES256 authentication"
+license = "Apache-2.0"
+
+[[bin]]
+name = "mercari-mcp"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0"
+base64 = "0.22"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+ring = "0.17"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+tokio = { version = "1.40", features = ["macros", "rt-multi-thread", "io-util", "io-std"] }

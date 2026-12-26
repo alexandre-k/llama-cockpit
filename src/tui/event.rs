@@ -47,6 +47,7 @@ pub enum AppEvent {
     ChatDone(Result<(String, String, RunStats), String>),
     MercariResults(Vec<MercariProductCard>),
     MercariImagesRefetched(Vec<(String, Vec<u8>)>),
+    VideoMakerError(String),
 
     // Logs (Watch / Errors / Show)
     WatchItem(WatchEntry),

@@ -2,6 +2,7 @@ use crate::api::{fmt_num, RunStats};
 use crate::mercari::MercariProductCard;
 use crate::tui::text::{truncate_display, wrap_text, TextInput};
 use crate::tui::ui::{ACCENT, ERR, FG, MUTED, OK, WARN};
+use crate::video_maker::AvatarMode;
 use chrono::Local;
 use image::imageops::FilterType;
 use image::GenericImageView;
@@ -593,6 +594,12 @@ pub struct ChatState {
     pub mercari_sel: usize,
     pub show_mercari_overview: bool,
     pub link_regions: RefCell<Vec<LinkHitbox>>,
+    pub avatar_enabled: bool,
+    pub avatar_mode: AvatarMode,
+    pub avatar_record: bool,
+    pub avatar_lang: String,
+    pub avatar_voice: Option<String>,
+    pub active_turn_id: Option<String>,
 }
 
 impl ChatState {
@@ -619,6 +626,12 @@ impl ChatState {
             mercari_sel: 0,
             show_mercari_overview: false,
             link_regions: RefCell::new(Vec::new()),
+            avatar_enabled: false,
+            avatar_mode: AvatarMode::Llm,
+            avatar_record: false,
+            avatar_lang: "en".to_string(),
+            avatar_voice: None,
+            active_turn_id: None,
         }
     }
 
@@ -885,7 +898,7 @@ fn render_controls_bar(f: &mut Frame, area: Rect, state: &ChatState, spinner: ch
     } else {
         Span::styled("details/reasoning: hidden (R)", Style::default().fg(MUTED))
     };
-    let top_line = Line::from(vec![
+    let mut top_spans = vec![
         Span::styled(" Model: ", Style::default().fg(MUTED)),
         Span::styled(
             format!("{}", state.model),
@@ -895,7 +908,25 @@ fn render_controls_bar(f: &mut Frame, area: Rect, state: &ChatState, spinner: ch
         think_span,
         Span::styled("  ·  ", Style::default().fg(MUTED)),
         show_r,
-    ]);
+    ];
+    if state.avatar_enabled {
+        let mode_color = match state.avatar_mode {
+            AvatarMode::Llm => OK,
+            AvatarMode::Repeat => WARN,
+        };
+        top_spans.push(Span::styled("  ·  ", Style::default().fg(MUTED)));
+        top_spans.push(Span::styled(
+            format!("avatar:{} ({})", state.avatar_mode.label(), state.avatar_lang),
+            Style::default().fg(mode_color).add_modifier(Modifier::BOLD),
+        ));
+        if state.avatar_record {
+            top_spans.push(Span::styled(
+                " [REC]",
+                Style::default().fg(ERR).add_modifier(Modifier::BOLD),
+            ));
+        }
+    }
+    let top_line = Line::from(top_spans);
 
     let stats_line = if state.streaming {
         let mut s = format!(" {spinner} ");

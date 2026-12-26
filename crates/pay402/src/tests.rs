@@ -20,11 +20,11 @@ use mcp_open_access::protocols::x402::{
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-use crate::pay402::client::{
+use crate::client::{
     InitialOutcome, Pay402Config, Pay402Session, ParsedReceipt, PolicyVerdict, detect_shared_invoice,
     parse_receipt_or_error,
 };
-use crate::pay402::wallets::{
+use crate::wallets::{
     ConfigurableCashuWallet, ConfigurableX402Signer, MockLightningWallet,
 };
 
@@ -140,8 +140,8 @@ fn simultaneous_402_challenges_and_shared_invoice() {
     let inspected: Vec<_> = parsed
         .into_iter()
         .map(|ch| {
-            let inv = crate::pay402::client::extract_bolt11(&ch);
-            crate::pay402::client::InspectedChallenge {
+            let inv = crate::client::extract_bolt11(&ch);
+            crate::client::InspectedChallenge {
                 challenge: ch,
                 verdict: PolicyVerdict::Allowed {
                     domain: "api.example.com".into(),

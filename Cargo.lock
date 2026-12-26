@@ -9,6 +9,37 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "agent-guardrails"
+version = "0.1.0"
+dependencies = [
+ "cdk",
+ "cdk-sqlite",
+ "chrono",
+ "mcp-open-access",
+ "rand 0.8.8",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "tokio",
+]
+
+[[package]]
+name = "agent-identity"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "chrono",
+ "ed25519-dalek",
+ "mcp-open-access",
+ "rand 0.8.8",
+ "reqwest",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.17"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1476,6 +1507,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3011d1213f159867b13cfd6ac92d2cd5f1345762c63be3554e84092d85a50bbd"
 
 [[package]]
+name = "hf-oauth"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "chrono",
+ "dirs",
+ "rand 0.8.8",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+]
+
+[[package]]
 name = "home"
 version = "0.5.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2090,6 +2137,8 @@ checksum = "02b614978e47ce529faee66579f2b2fe19c94aa96d910a6a9a8043b2b02d8175"
 name = "llama-cockpit"
 version = "0.1.0"
 dependencies = [
+ "agent-guardrails",
+ "agent-identity",
  "anyhow",
  "base64 0.22.1",
  "bitcoin",
@@ -2104,10 +2153,12 @@ dependencies = [
  "futures-util",
  "gentle-crawl",
  "hex",
+ "hf-oauth",
  "image",
  "libc",
  "lightning-invoice",
  "mcp-open-access",
+ "pay402",
  "qrcode",
  "rand 0.8.8",
  "ratatui",
@@ -2118,7 +2169,9 @@ dependencies = [
  "sha2 0.10.9",
  "tar",
  "tokio",
+ "tokio-tungstenite",
  "url",
+ "uuid",
 ]
 
 [[package]]
@@ -2510,6 +2563,26 @@ name = "paste"
 version = "1.0.15"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57c0d7b74b563b49d38dae00a0c37d4d6de9b432382b2892f0574ddcae73fd0a"
+
+[[package]]
+name = "pay402"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "bitcoin",
+ "clap",
+ "crossterm",
+ "hex",
+ "lightning-invoice",
+ "mcp-open-access",
+ "rand 0.8.8",
+ "ratatui",
+ "reqwest",
+ "serde_json",
+ "sha2 0.10.9",
+ "tokio",
+]
 
 [[package]]
 name = "pem"

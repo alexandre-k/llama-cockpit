@@ -1,0 +1,23 @@
+[package]
+name = "agent-identity"
+version = "0.1.0"
+edition = "2021"
+description = "RFC 9421 Ed25519 HTTP Message Signatures (Web Bot Auth) key management and request signing"
+license = "Apache-2.0"
+repository = "https://github.com/alexandre-k/llama-cockpit"
+keywords = ["rfc9421", "web-bot-auth", "ed25519", "http-signatures", "agent"]
+categories = ["authentication", "cryptography"]
+
+[dependencies]
+anyhow = "1.0"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+ed25519-dalek = { version = "3", default-features = false, features = ["zeroize"] }
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde_json = "1.0"
+sha2 = "0.10"
+
+[dev-dependencies]
+mcp-open-access = { git = "https://github.com/alexandre-k/mcp-open-access", rev = "845ca5c91e740c3c2936419bfcd77a9c3ca05456", default-features = false, features = ["identity"] }
+tokio = { version = "1.40", features = ["macros", "rt-multi-thread"] }

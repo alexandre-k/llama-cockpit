@@ -1,0 +1,21 @@
+[package]
+name = "hf-oauth"
+version = "0.1.0"
+edition = "2021"
+description = "Hugging Face OAuth 2.0 Device Code & PKCE (RFC 7591) login and zero-friction token resolution"
+license = "Apache-2.0"
+repository = "https://github.com/alexandre-k/llama-cockpit"
+keywords = ["huggingface", "oauth", "pkce", "device-flow", "token"]
+categories = ["authentication", "api-bindings"]
+
+[dependencies]
+anyhow = "1.0"
+base64 = "0.22"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+dirs = "5.0"
+rand = "0.8"
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+tokio = { version = "1.40", features = ["macros", "rt-multi-thread", "time", "io-util", "net"] }

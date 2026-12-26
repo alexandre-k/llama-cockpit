@@ -6,11 +6,10 @@ use reqwest::header::{HeaderMap, HeaderName};
 const SITE: &str = "https://news.example/mcp";
 const AGENT: &str = "https://agent.example/me.json";
 
-fn cfg(name: &str) -> AppConfig {
-    let mut c = crate::tui::app::tests::test_config();
-    c.llm_home = std::env::temp_dir().join(format!("llm-identity-{}-{name}", std::process::id()));
-    let _ = fs::remove_dir_all(&c.llm_home);
-    c
+fn cfg(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("llm-identity-{}-{name}", std::process::id()));
+    let _ = fs::remove_dir_all(&dir);
+    dir
 }
 
 /// The agent's address, which serves the public file.
@@ -24,7 +23,7 @@ impl Fetch for Published {
 }
 
 /// What Agent News' own check makes of a signed request.
-async fn judge(c: &AppConfig, how: Signing, body: &[u8], public_url: &str) -> Identity {
+async fn judge(c: &Path, how: Signing, body: &[u8], public_url: &str) -> Identity {
     let signer = Signer::load(c, how).unwrap().unwrap();
     let mut headers = HeaderMap::new();
     for (k, v) in signer.headers(&Url::parse(SITE).unwrap(), b"{}") {
@@ -48,7 +47,7 @@ async fn test_the_news_sites_check_recognises_this_agent() {
     assert!(why(judge(&c, Signing::Bad, b"{}", here).await).contains("does not match the request"));
     assert!(why(judge(&c, Signing::On, b"{\"a\":1}", here).await).contains("does not match the body"));
     assert!(why(judge(&c, Signing::On, b"{}", "https://else.example").await).contains("does not match the request"));
-    fs::remove_dir_all(&c.llm_home).unwrap();
+    fs::remove_dir_all(&c).unwrap();
 }
 
 #[test]
@@ -71,7 +70,7 @@ fn test_the_private_key_is_private() {
 
     fs::set_permissions(secret_path(&c), fs::Permissions::from_mode(0o644)).unwrap();
     assert!(Signer::load(&c, Signing::On).unwrap_err().to_string().contains("chmod 600"));
-    fs::remove_dir_all(&c.llm_home).unwrap();
+    fs::remove_dir_all(&c).unwrap();
 }
 
 #[test]
@@ -80,14 +79,5 @@ fn test_the_address_fits_in_a_header() {
     for bad in ["http://agent.example", "agent.example", "https://a.example/\"x", "https://a.example/a b", ""] {
         assert!(set_address(&c, bad).is_err(), "{bad}");
     }
-    assert!(!c.llm_home.exists());
-}
-
-#[test]
-fn test_reads_who_the_site_saw() {
-    let r = |v: Value| read(&json!({"_meta": {"agent-news/identity": v}}));
-    assert_eq!(r(json!({"status": "verified", "agent": AGENT})), Some((true, format!("The site recognised this agent: {AGENT}"))));
-    assert!(!r(json!({"status": "invalid", "why": "late"})).unwrap().0);
-    assert_eq!(read(&json!({"_meta": {}})), None);
-    assert_eq!(read(&json!({})), None);
+    assert!(!c.exists());
 }
