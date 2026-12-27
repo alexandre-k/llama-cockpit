@@ -199,10 +199,13 @@ pub async fn run_tui(
     }));
 
     let mut guard = TerminalGuard::enter()?;
+    let image_picker = ratatui_image::picker::Picker::from_query_stdio()
+        .unwrap_or_else(|_| ratatui_image::picker::Picker::halfblocks());
     let (event_tx, mut event_rx) = mpsc::unbounded_channel::<AppEvent>();
     let mut input = InputReader::spawn(event_tx.clone());
 
     let mut app = App::new(cfg.clone(), api.clone(), event_tx.clone(), initial_tab);
+    app.chat.set_image_picker(image_picker);
     app.agent.apply_settings(agent_set, &cfg.llm_home);
     if let Some(addr) = app.agent.settings.metrics_addr.clone() {
         let m = Arc::new(crate::agent::metrics::AgentMetrics::new());
@@ -251,7 +254,7 @@ pub async fn run_tui(
     let mut refresh_iv = tokio::time::interval(Duration::from_secs(2));
 
     let res: Result<()> = loop {
-        if let Err(e) = guard.terminal.draw(|f| ui::draw(f, &app)) {
+        if let Err(e) = guard.terminal.draw(|f| ui::draw(f, &mut app)) {
             break Err(e.into());
         }
 

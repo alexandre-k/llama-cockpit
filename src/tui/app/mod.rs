@@ -793,8 +793,9 @@ impl App {
             AppEvent::MercariResults(cards) => {
                 self.chat.mercari_cards = cards
                     .into_iter()
-                    .map(MercariCardPreview::from_card)
+                    .map(|c| MercariCardPreview::from_card(c, &self.chat.image_picker))
                     .collect();
+                self.chat.mercari_zoom_image = None;
                 self.chat.mercari_sel = 0;
                 self.chat.show_mercari_overview = !self.chat.mercari_cards.is_empty();
             }

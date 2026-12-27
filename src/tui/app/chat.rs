@@ -923,8 +923,13 @@ impl App {
                 self.open_memory_modal(String::new());
             }
             KeyCode::Char('p') => {
-                if let Some(prev) = self.chat.mercari_cards.get(self.chat.mercari_sel).cloned() {
-                    self.open_mercari_picture(&prev.card);
+                if let Some(card) = self
+                    .chat
+                    .mercari_cards
+                    .get(self.chat.mercari_sel)
+                    .map(|p| p.card.clone())
+                {
+                    self.open_mercari_picture(&card);
                 }
             }
             KeyCode::Char('v') => {

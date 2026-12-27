@@ -7,6 +7,7 @@ use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
+use ratatui_image::{Resize, StatefulImage};
 
 pub const ACCENT: Color = Color::Cyan;
 pub const MUTED: Color = Color::DarkGray;
@@ -15,7 +16,7 @@ pub const OK: Color = Color::Green;
 pub const ERR: Color = Color::Red;
 pub const FG: Color = Color::Reset;
 
-pub fn draw(f: &mut Frame, app: &App) {
+pub fn draw(f: &mut Frame, app: &mut App) {
     let area = f.area();
     if app.agent.show_qr {
         tabs::agent::render_qr(f, area, &app.agent);
@@ -51,7 +52,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         Tab::Chat => tabs::chat::render(
             f,
             chunks[1],
-            &app.chat,
+            &mut app.chat,
             app.mode == InputMode::Editing,
             spinner,
         ),
@@ -79,7 +80,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     render_bottom_bar(f, chunks[2], app, toast_lines);
 
     if let Some(ref modal) = app.modal {
-        render_modal(f, area, modal);
+        render_modal(f, area, modal, &mut app.chat);
     }
 }
 
@@ -271,7 +272,7 @@ fn centered_rect(area: Rect, pct_x: u16, pct_y: u16) -> Rect {
     Rect::new(x, y, w, h)
 }
 
-fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
+fn render_modal(f: &mut Frame, area: Rect, modal: &Modal, chat: &mut tabs::chat::ChatState) {
     match modal {
         Modal::Help => {
             let rect = centered_rect(area, 94, 98);
@@ -611,16 +612,30 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
             let img_inner = img_block.inner(cols[0]);
             f.render_widget(img_block, cols[0]);
             if let Some(ref bytes) = card.image_bytes {
-                let zoomed =
-                    tabs::chat::render_image_halfblocks(bytes, img_inner.width, img_inner.height);
-                if zoomed.is_empty() {
+                let needs_rebuild = match chat.mercari_zoom_image {
+                    Some((ref cached_id, _)) => cached_id != &card.id,
+                    None => true,
+                };
+                if needs_rebuild {
+                    chat.mercari_zoom_image = image::load_from_memory(bytes).ok().map(|img| {
+                        (
+                            card.id.clone(),
+                            chat.image_picker.new_resize_protocol(img),
+                        )
+                    });
+                }
+                if let Some((_, ref mut img_state)) = chat.mercari_zoom_image {
+                    f.render_stateful_widget(
+                        StatefulImage::default().resize(Resize::Fit(None)),
+                        img_inner,
+                        img_state,
+                    );
+                } else {
                     f.render_widget(
                         Paragraph::new(" (could not decode image)")
                             .style(Style::default().fg(MUTED)),
                         img_inner,
                     );
-                } else {
-                    f.render_widget(Paragraph::new(zoomed), img_inner);
                 }
             } else {
                 f.render_widget(

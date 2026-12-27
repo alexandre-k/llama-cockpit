@@ -10,71 +10,39 @@ use crate::tui::ui::{ACCENT, ERR, FG, MUTED, OK, WARN};
 use crate::video_maker::AvatarMode;
 use agent_chat_core::{MentionTarget, filter_mention_candidates, find_active_mention_query};
 use chrono::Local;
-use image::GenericImageView;
-use image::imageops::FilterType;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
-use ratatui::style::{Color, Modifier, Style};
+use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
+use ratatui_image::{Resize, StatefulImage, picker::Picker, protocol::StatefulProtocol};
 use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
-#[derive(Debug, Clone)]
 pub struct MercariCardPreview {
     pub card: MercariProductCard,
-    pub thumb_lines: Vec<Line<'static>>,
+    pub thumb_state: Option<StatefulProtocol>,
 }
 
 impl MercariCardPreview {
-    pub fn from_card(card: MercariProductCard) -> Self {
-        let thumb_lines = card
+    pub fn from_card(card: MercariProductCard, picker: &Picker) -> Self {
+        let thumb_state = card
             .image_bytes
             .as_deref()
-            .map(|b| render_image_halfblocks(b, 16, 6))
-            .unwrap_or_default();
-        Self { card, thumb_lines }
+            .and_then(|b| image::load_from_memory(b).ok())
+            .map(|img| picker.new_resize_protocol(img));
+        Self { card, thumb_state }
     }
-}
 
-/// Render raw image bytes into Unicode half-block (`▀`) truecolor `Line`s for Ratatui.
-pub fn render_image_halfblocks(bytes: &[u8], max_cols: u16, max_rows: u16) -> Vec<Line<'static>> {
-    let Ok(img) = image::load_from_memory(bytes) else {
-        return Vec::new();
-    };
-    let (iw, ih) = img.dimensions();
-    if iw == 0 || ih == 0 || max_cols == 0 || max_rows == 0 {
-        return Vec::new();
+    pub fn refresh_image(&mut self, picker: &Picker) {
+        self.thumb_state = self
+            .card
+            .image_bytes
+            .as_deref()
+            .and_then(|b| image::load_from_memory(b).ok())
+            .map(|img| picker.new_resize_protocol(img));
     }
-    let max_px_w = max_cols as f32;
-    let max_px_h = (max_rows as f32) * 2.0;
-    let scale = (max_px_w / iw as f32).min(max_px_h / ih as f32).min(1.0);
-    let target_w = ((iw as f32 * scale).round() as u32).max(1);
-    let mut target_h = ((ih as f32 * scale).round() as u32).max(2);
-    if target_h % 2 != 0 {
-        target_h += 1;
-    }
-    let resized = img
-        .resize_exact(target_w, target_h, FilterType::Lanczos3)
-        .to_rgb8();
-
-    let mut lines = Vec::with_capacity((target_h / 2) as usize);
-    for y in (0..target_h).step_by(2) {
-        let mut spans = Vec::with_capacity(target_w as usize);
-        for x in 0..target_w {
-            let top = resized.get_pixel(x, y);
-            let bot = resized.get_pixel(x, (y + 1).min(target_h - 1));
-            spans.push(Span::styled(
-                "▀",
-                Style::default()
-                    .fg(Color::Rgb(top[0], top[1], top[2]))
-                    .bg(Color::Rgb(bot[0], bot[1], bot[2])),
-            ));
-        }
-        lines.push(Line::from(spans));
-    }
-    lines
 }
 
 pub fn save_chat_session(llm_home: &Path, state: &ChatState) {
@@ -182,6 +150,8 @@ pub struct ChatState {
     pub mercari_cards: Vec<MercariCardPreview>,
     pub mercari_sel: usize,
     pub show_mercari_overview: bool,
+    pub image_picker: Picker,
+    pub mercari_zoom_image: Option<(String, StatefulProtocol)>,
     pub link_regions: RefCell<Vec<LinkHitbox>>,
     pub avatar_enabled: bool,
     pub avatar_mode: AvatarMode,
@@ -216,6 +186,8 @@ impl ChatState {
             mercari_cards: Vec::new(),
             mercari_sel: 0,
             show_mercari_overview: false,
+            image_picker: Picker::halfblocks(),
+            mercari_zoom_image: None,
             link_regions: RefCell::new(Vec::new()),
             avatar_enabled: false,
             avatar_mode: AvatarMode::Llm,
@@ -251,19 +223,32 @@ impl ChatState {
         self.last_stats = None;
         self.mercari_cards = restored_cards
             .into_iter()
-            .map(MercariCardPreview::from_card)
+            .map(|c| MercariCardPreview::from_card(c, &self.image_picker))
             .collect();
+        self.mercari_zoom_image = None;
         self.mercari_sel = 0;
         self.show_mercari_overview = !self.mercari_cards.is_empty();
     }
 
+    pub fn set_image_picker(&mut self, picker: Picker) {
+        self.image_picker = picker;
+        self.mercari_zoom_image = None;
+        for preview in &mut self.mercari_cards {
+            preview.refresh_image(&self.image_picker);
+        }
+    }
+
     pub fn apply_mercari_images(&mut self, images: Vec<(String, Vec<u8>)>) {
         for (id, bytes) in images {
-            let thumb = render_image_halfblocks(&bytes, 16, 6);
             for preview in &mut self.mercari_cards {
                 if preview.card.id == id {
                     preview.card.image_bytes = Some(bytes.clone());
-                    preview.thumb_lines = thumb.clone();
+                    preview.refresh_image(&self.image_picker);
+                }
+            }
+            if let Some((ref zoom_id, _)) = self.mercari_zoom_image {
+                if zoom_id == &id {
+                    self.mercari_zoom_image = None;
                 }
             }
         }
@@ -291,6 +276,7 @@ impl ChatState {
         self.scroll_from_bottom = 0;
         self.chat_log_path = None;
         self.mercari_cards.clear();
+        self.mercari_zoom_image = None;
         self.mercari_sel = 0;
         self.show_mercari_overview = false;
         self.history.push(ChatMessage {
@@ -352,7 +338,7 @@ pub fn chat_autocomplete_candidates(input: &str) -> Vec<(String, String)> {
         .collect()
 }
 
-pub fn render(f: &mut Frame, area: Rect, state: &ChatState, editing: bool, spinner: char) {
+pub fn render(f: &mut Frame, area: Rect, state: &mut ChatState, editing: bool, spinner: char) {
     state.link_regions.borrow_mut().clear();
     let composer_inner_w = area.width.saturating_sub(2).max(1) as usize;
     let (wrapped_input, _, _) = state.input.wrap_with_cursor(composer_inner_w);
@@ -405,7 +391,7 @@ pub fn render(f: &mut Frame, area: Rect, state: &ChatState, editing: bool, spinn
     render_composer(f, chunks[idx], state, editing);
 }
 
-fn render_mercari_overview(f: &mut Frame, area: Rect, state: &ChatState) {
+fn render_mercari_overview(f: &mut Frame, area: Rect, state: &mut ChatState) {
     let n = state.mercari_cards.len();
     let sel = state.mercari_sel.min(n.saturating_sub(1));
     let sel_url = state
@@ -449,7 +435,6 @@ fn render_mercari_overview(f: &mut Frame, area: Rect, state: &ChatState) {
         .split(inner);
 
     for (slot, idx) in (start..end).enumerate() {
-        let item = &state.mercari_cards[idx];
         let is_sel = idx == sel;
         let card_block = Block::default()
             .borders(Borders::ALL)
@@ -462,38 +447,51 @@ fn render_mercari_overview(f: &mut Frame, area: Rect, state: &ChatState) {
             .constraints([Constraint::Length(17), Constraint::Min(10)])
             .split(card_inner);
 
-        if item.thumb_lines.is_empty() {
-            f.render_widget(
-                Paragraph::new(" (no img)").style(Style::default().fg(MUTED)),
-                split[0],
-            );
-        } else {
-            f.render_widget(Paragraph::new(item.thumb_lines.clone()), split[0]);
-        }
+        let (card_name, card_price, card_condition, card_url) = {
+            let item = &mut state.mercari_cards[idx];
+            if let Some(ref mut img_state) = item.thumb_state {
+                f.render_stateful_widget(
+                    StatefulImage::default().resize(Resize::Fit(None)),
+                    split[0],
+                    img_state,
+                );
+            } else {
+                f.render_widget(
+                    Paragraph::new(" (no img)").style(Style::default().fg(MUTED)),
+                    split[0],
+                );
+            }
+            (
+                item.card.name.clone(),
+                item.card.price,
+                item.card.condition.clone(),
+                item.card.url.clone(),
+            )
+        };
 
         let info_w = split[1].width.saturating_sub(1) as usize;
         let info_lines = vec![
             Line::from(Span::styled(
-                truncate_display(&item.card.name, info_w),
+                truncate_display(&card_name, info_w),
                 Style::default().fg(FG).add_modifier(Modifier::BOLD),
             )),
             Line::from(Span::styled(
-                format!("¥{}", item.card.price),
+                format!("¥{card_price}"),
                 Style::default().fg(OK).add_modifier(Modifier::BOLD),
             )),
             Line::from(Span::styled(
-                truncate_display(&item.card.condition, info_w),
+                truncate_display(&card_condition, info_w),
                 Style::default().fg(MUTED),
             )),
             Line::from(Span::styled(
-                item.card.url.clone(),
+                card_url.clone(),
                 Style::default()
                     .fg(ACCENT)
                     .add_modifier(Modifier::UNDERLINED),
             )),
         ];
         f.render_widget(Paragraph::new(info_lines), split[1]);
-        if !item.card.url.is_empty() && split[1].height >= 4 {
+        if !card_url.is_empty() && split[1].height >= 4 {
             state.link_regions.borrow_mut().push(LinkHitbox {
                 rect: Rect {
                     x: split[1].x,
@@ -501,7 +499,7 @@ fn render_mercari_overview(f: &mut Frame, area: Rect, state: &ChatState) {
                     width: split[1].width,
                     height: 1,
                 },
-                url: item.card.url.clone(),
+                url: card_url,
             });
         }
     }

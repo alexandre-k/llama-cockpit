@@ -108,7 +108,7 @@ async fn settle(app: &mut App, rx: &mut mpsc::UnboundedReceiver<AppEvent>) {
     }
 }
 
-fn screen(app: &App, w: u16, h: u16) -> String {
+fn screen(app: &mut App, w: u16, h: u16) -> String {
     let mut t = ratatui::Terminal::new(ratatui::backend::TestBackend::new(w, h)).unwrap();
     t.draw(|f| crate::tui::ui::draw(f, app)).unwrap();
     let b = t.backend().buffer().clone();
@@ -140,12 +140,12 @@ async fn test_agent_pays_only_on_y() {
     settle(&mut app, &mut rx).await;
     assert!(app.agent.order().is_some());
     for (w, h) in [(80, 24), (120, 40)] {
-        assert!(screen(&app, w, h).contains("100 sats"));
+        assert!(screen(&mut app, w, h).contains("100 sats"));
     }
 
     app.handle_key(key(KeyCode::Char('p')));
     assert!(matches!(app.modal, Some(Modal::Pay(_))));
-    let s = screen(&app, 80, 24);
+    let s = screen(&mut app, 80, 24);
     assert!(
         s.contains("[y]") && s.contains("Time left") && s.contains("test money"),
         "{s}"
@@ -160,8 +160,8 @@ async fn test_agent_pays_only_on_y() {
 
     // The QR code needs room, and any key leaves it.
     app.handle_key(key(KeyCode::Char('Q')));
-    assert!(screen(&app, 80, 24).contains("too small"));
-    assert!(screen(&app, 120, 50).contains("▀"));
+    assert!(screen(&mut app, 80, 24).contains("too small"));
+    assert!(screen(&mut app, 120, 50).contains("▀"));
     app.handle_key(key(KeyCode::Char('q')));
     assert!(!app.agent.show_qr && !app.should_quit);
 
@@ -171,7 +171,7 @@ async fn test_agent_pays_only_on_y() {
     assert!(app.agent.running, "a payment on its way is not stopped");
     settle(&mut app, &mut rx).await;
     assert!(app.agent.paid.is_none());
-    assert!(screen(&app, 80, 24).contains("Paid. The site took the payment"));
+    assert!(screen(&mut app, 80, 24).contains("Paid. The site took the payment"));
 }
 
 #[tokio::test]
@@ -224,7 +224,7 @@ fn test_the_key_is_published_only_on_y() {
     assert!(app.modal.is_none(), "no key yet");
     app.handle_key(key(KeyCode::Char('g')));
     assert!(matches!(app.modal, Some(Modal::Publish(_))));
-    let s = screen(&app, 80, 24);
+    let s = screen(&mut app, 80, 24);
     assert!(
         s.contains("[y]") && s.contains("Ed25519") && s.contains("Seen by"),
         "{s}"
