@@ -7,7 +7,7 @@ use tokio::sync::mpsc::unbounded_channel;
 const REVISION: &str = "0123456789abcdef0123456789abcdef01234567";
 
 fn cfg(name: &str) -> AppConfig {
-    let mut c = crate::tui::app::tests::test_config();
+    let mut c = crate::config::test_config();
     c.llm_home = std::env::temp_dir().join(format!("llm-github-{}-{name}", std::process::id()));
     let _ = fs::remove_dir_all(&c.llm_home);
     c

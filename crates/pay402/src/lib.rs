@@ -1,6 +1,7 @@
 //! Multi-protocol HTTP 402 ("Payment Required") client & Ratatui TUI.
 
 pub mod client;
+#[cfg(feature = "tui")]
 pub mod tui;
 pub mod wallets;
 
@@ -45,6 +46,7 @@ pub struct Pay402Args {
 }
 
 /// Runs the interactive HTTP 402 TUI.
+#[cfg(feature = "tui")]
 pub async fn run_tui(args: Pay402Args) -> anyhow::Result<()> {
     tui::run_async(args).await
 }

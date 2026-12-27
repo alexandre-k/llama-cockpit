@@ -2,6 +2,7 @@ mod agent;
 mod analyze;
 mod api;
 mod chat;
+mod chat_session;
 mod config;
 mod doctor;
 mod eval;
@@ -11,11 +12,14 @@ mod hf;
 mod hf_advisor;
 mod identity;
 mod install;
+mod memory;
 mod mercari;
 mod monitor;
 mod ocr;
 mod orphans;
 mod show;
+mod text;
+#[cfg(feature = "tui")]
 mod tui;
 mod video_maker;
 mod watch;
@@ -185,6 +189,7 @@ enum Commands {
         what: AgentCommands,
     },
     /// Open the interactive full-screen terminal UI dashboard
+    #[cfg(feature = "tui")]
     Tui {
         /// Jump straight to a tab (dashboard, models, chat, logs, analyze, bench, settings, agent)
         #[arg(long)]
@@ -193,6 +198,7 @@ enum Commands {
         auto: AgentAutoArgs,
     },
     /// Interactive multi-protocol HTTP 402 ("Payment Required") TUI client
+    #[cfg(feature = "tui")]
     #[command(visible_aliases = ["402", "pay"])]
     Pay402(pay402::Pay402Args),
     /// Authenticate with Hugging Face for gated/private model downloads
@@ -200,6 +206,41 @@ enum Commands {
         #[command(subcommand)]
         what: HfCommands,
     },
+    /// Manage persistent local memory (SQLite FTS5 + qwen3-embed vectors)
+    Memory {
+        #[command(subcommand)]
+        what: MemoryCommands,
+    },
+}
+
+#[derive(Subcommand)]
+enum MemoryCommands {
+    /// Save a fact or preference into memory.db
+    Add {
+        /// Text to remember
+        text: Vec<String>,
+        /// Optional comma-separated tags
+        #[arg(long, default_value = "")]
+        tags: String,
+    },
+    /// Search memories (hybrid FTS5 + qwen3-embed semantic search)
+    Search {
+        /// Query text
+        query: Vec<String>,
+        #[arg(long, default_value_t = 5)]
+        limit: usize,
+    },
+    /// List recent stored memories
+    List {
+        #[arg(long, default_value_t = 20)]
+        limit: usize,
+    },
+    /// Delete a memory by ID
+    Forget { id: i64 },
+    /// Generate embeddings for memories missing them (requires qwen3-embed)
+    Reindex,
+    /// Delete all stored memories
+    Clear,
 }
 
 #[derive(Subcommand)]
@@ -437,16 +478,76 @@ async fn run() -> anyhow::Result<()> {
                 },
             }
         }
+        #[cfg(feature = "tui")]
         Commands::Tui { tab, auto } => {
             let mut agent_set = agent::Settings::load()?;
             auto.apply(&mut agent_set.guardrails);
             tui::run_tui(cfg, api, tab.as_deref(), agent_set).await
         }
+        #[cfg(feature = "tui")]
         Commands::Pay402(args) => pay402::run_tui(args).await,
         Commands::Hf { what } => match what {
             HfCommands::Login { token } => hf::cmd_login(&cfg, token.as_deref()).await,
             HfCommands::Status => hf::cmd_status(&cfg),
             HfCommands::Logout => hf::cmd_logout(&cfg),
+        },
+        Commands::Memory { what } => match what {
+            MemoryCommands::Add { text, tags } => {
+                let joined = text.join(" ");
+                let saved = memory::remember(&api, &joined, &tags, "cli").await?;
+                match saved.embedded_with {
+                    Some(m) => println!("Saved memory #{} (embedded with {m}).", saved.id),
+                    None => println!("Saved memory #{} (FTS5 keyword index; install qwen3-embed for vector search).", saved.id),
+                }
+                Ok(())
+            }
+            MemoryCommands::Search { query, limit } => {
+                let joined = query.join(" ");
+                let hits = memory::recall(&api, &joined, limit).await?;
+                if hits.is_empty() {
+                    println!("(no matching memories)");
+                } else {
+                    for h in hits {
+                        let tag_s = if h.tags.is_empty() { String::new() } else { format!(" [{}]", h.tags) };
+                        println!("#{}{} ({:.2}): {}", h.id, tag_s, h.score, h.content);
+                    }
+                }
+                Ok(())
+            }
+            MemoryCommands::List { limit } => {
+                let store = memory::MemoryStore::open(&cfg.llm_home)?;
+                let rows = store.list(limit)?;
+                if rows.is_empty() {
+                    println!("(no memories stored yet)");
+                } else {
+                    for r in rows {
+                        let emb = r.embed_model.as_deref().unwrap_or("fts-only");
+                        let tag_s = if r.tags.is_empty() { String::new() } else { format!(" [{}]", r.tags) };
+                        println!("#{} ({}, {}){}: {}", r.id, memory::format_timestamp(r.created_at), emb, tag_s, r.content);
+                    }
+                }
+                Ok(())
+            }
+            MemoryCommands::Forget { id } => {
+                let store = memory::MemoryStore::open(&cfg.llm_home)?;
+                if store.delete(id)? {
+                    println!("Deleted memory #{id}.");
+                } else {
+                    println!("Memory #{id} not found.");
+                }
+                Ok(())
+            }
+            MemoryCommands::Reindex => {
+                let (n, model) = memory::reindex_embeddings(&api).await?;
+                println!("Embedded {n} memories using {model}.");
+                Ok(())
+            }
+            MemoryCommands::Clear => {
+                let store = memory::MemoryStore::open(&cfg.llm_home)?;
+                let n = store.clear()?;
+                println!("Cleared {n} memories.");
+                Ok(())
+            }
         },
     }
 }

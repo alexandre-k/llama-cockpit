@@ -13,6 +13,14 @@ use crate::show::{ActivitySummary, ConversationDetail};
 use crate::watch::{ErrorEntry, WatchEntry};
 use crossterm::event::{KeyEvent, MouseEvent};
 
+#[derive(Debug, Clone)]
+pub struct MemorySearchItem {
+    pub id: i64,
+    pub content: String,
+    pub tags: String,
+    pub meta: String,
+}
+
 #[derive(Debug)]
 pub enum AppEvent {
     Key(KeyEvent),
@@ -45,6 +53,8 @@ pub enum AppEvent {
     // Chat
     ChatStream(StreamEvent),
     ChatDone(Result<(String, String, RunStats), String>),
+    ChatNotice(String),
+    MemorySearchLoaded(Vec<MemorySearchItem>),
     MercariResults(Vec<MercariProductCard>),
     MercariImagesRefetched(Vec<(String, Vec<u8>)>),
     VideoMakerError(String),

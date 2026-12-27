@@ -956,3 +956,23 @@ mod tests {
         let _ = std::fs::remove_file(&tmp);
     }
 }
+
+#[cfg(test)]
+pub fn test_config() -> AppConfig {
+    AppConfig {
+        home_dir: PathBuf::from("/tmp"),
+        llm_home: PathBuf::from("/tmp/llm-test"),
+        models_dir: PathBuf::from("/tmp/llm-test/models"),
+        bin_dir: PathBuf::from("/tmp/llm-test/bin"),
+        lcpp_dir: PathBuf::from("/tmp/llm-test/llama.cpp"),
+        port: 9931,
+        listen_host: "127.0.0.1".into(),
+        listen_addr: "127.0.0.1:9931".into(),
+        key_file: PathBuf::from("/tmp/llm-test/api-key"),
+        nokey_flag: PathBuf::from("/tmp/llm-test/no-key"),
+        ttl: "900".into(),
+        capture_mb: "64".into(),
+        log_level: "warn".into(),
+        unload_nvidia_drm: false,
+    }
+}

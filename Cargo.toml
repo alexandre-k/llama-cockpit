@@ -17,6 +17,10 @@ categories = ["command-line-utilities"]
 name = "llm"
 path = "src/main.rs"
 
+[features]
+default = ["tui"]
+tui = ["dep:ratatui", "dep:crossterm", "pay402/tui"]
+
 [dependencies]
 agent-guardrails = { path = "crates/agent-guardrails" }
 agent-identity = { path = "crates/agent-identity" }
@@ -26,7 +30,7 @@ cdk = { version = "0.18", default-features = false, features = ["wallet"] }
 cdk-sqlite = { version = "0.18", default-features = false, features = ["wallet"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { version = "4.5", features = ["derive"] }
-crossterm = "0.29.0"
+crossterm = { version = "0.29.0", optional = true }
 dirs = "5.0"
 flate2 = "1.0"
 futures-util = "0.3"
@@ -38,14 +42,15 @@ libc = "0.2"
 lightning-invoice = "0.34"
 # Multi-protocol HTTP 402 client + legacy x402-lightning for src/agent.rs (no server/axum).
 mcp-open-access = { git = "https://github.com/alexandre-k/mcp-open-access", rev = "845ca5c91e740c3c2936419bfcd77a9c3ca05456", default-features = false, features = ["client", "x402", "l402", "mpp", "cashu", "reqwest", "mcp", "x402-lightning"] }
-pay402 = { path = "crates/pay402" }
+pay402 = { path = "crates/pay402", default-features = false }
 url = "2"
 ed25519-dalek = { version = "3", default-features = false, features = ["zeroize"] }
 qrcode = { version = "0.15", default-features = false }
 rand = "0.8"
-ratatui = "0.30.2"
+ratatui = { version = "0.30.2", optional = true }
 regex = "1.11"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+rusqlite = { version = "0.31", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"

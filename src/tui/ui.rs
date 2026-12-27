@@ -579,6 +579,73 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
             }
             f.render_stateful_widget(list, rect, &mut ls);
         }
+        Modal::MemorySearch {
+            input,
+            items,
+            selected,
+            loading,
+        } => {
+            let rect = centered_rect(area, 86, 74);
+            f.render_widget(Clear, rect);
+            let title = if *loading {
+                " Activity Memories (searching with qwen3-embed + FTS5...) "
+            } else {
+                " Activity Memories (Type to filter · Enter hybrid search · Del forget · Esc close) "
+            };
+            let block = Block::default()
+                .title(title)
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(ACCENT));
+            let inner = block.inner(rect);
+            f.render_widget(block, rect);
+
+            let chunks = Layout::default()
+                .direction(Direction::Vertical)
+                .constraints([Constraint::Length(2), Constraint::Min(3)])
+                .split(inner);
+
+            let query_line = Line::from(vec![
+                Span::styled("Query: ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+                Span::raw(input.value()),
+                Span::styled("▏", Style::default().fg(ACCENT)),
+            ]);
+            f.render_widget(Paragraph::new(query_line), chunks[0]);
+
+            if items.is_empty() {
+                let empty_msg = if input.value().trim().is_empty() {
+                    "No memories stored yet. Chat normally or use /remember <text>."
+                } else {
+                    "No matching memories found."
+                };
+                f.render_widget(
+                    Paragraph::new(Span::styled(empty_msg, Style::default().fg(MUTED))),
+                    chunks[1],
+                );
+            } else {
+                let list_items: Vec<ListItem> = items
+                    .iter()
+                    .map(|m| {
+                        let tag_s = if m.tags.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" [{}]", m.tags)
+                        };
+                        let line = Line::from(vec![
+                            Span::styled(format!("#{} ", m.id), Style::default().fg(ACCENT)),
+                            Span::styled(format!("({}){} ", m.meta, tag_s), Style::default().fg(MUTED)),
+                            Span::raw(&m.content),
+                        ]);
+                        ListItem::new(line)
+                    })
+                    .collect();
+                let list = List::new(list_items)
+                    .highlight_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
+                    .highlight_symbol("▸ ");
+                let mut ls = ListState::default();
+                ls.select(Some((*selected).min(items.len() - 1)));
+                f.render_stateful_widget(list, chunks[1], &mut ls);
+            }
+        }
         Modal::BrowserEdit { input, error } => {
             let rect = centered_rect(area, 72, 26);
             f.render_widget(Clear, rect);
