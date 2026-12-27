@@ -101,6 +101,7 @@ impl App {
             Modal::MercariZoom {
                 cards,
                 mut selected,
+                mut pic_idx,
             } => match key.code {
                 KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('z') => {
                     self.mode = InputMode::Normal;
@@ -112,37 +113,91 @@ impl App {
                         } else {
                             selected - 1
                         };
+                        pic_idx = 0;
                         self.chat.mercari_sel = selected;
                     }
-                    self.modal = Some(Modal::MercariZoom { cards, selected });
+                    self.modal = Some(Modal::MercariZoom {
+                        cards,
+                        selected,
+                        pic_idx,
+                    });
                 }
                 KeyCode::Right | KeyCode::Char('l') => {
                     if !cards.is_empty() {
                         selected = (selected + 1) % cards.len();
+                        pic_idx = 0;
                         self.chat.mercari_sel = selected;
                     }
-                    self.modal = Some(Modal::MercariZoom { cards, selected });
+                    self.modal = Some(Modal::MercariZoom {
+                        cards,
+                        selected,
+                        pic_idx,
+                    });
+                }
+                KeyCode::Up | KeyCode::Char('k') | KeyCode::Char('[') => {
+                    if let Some(card) = cards.get(selected) {
+                        let total = card.photo_count();
+                        if total > 1 {
+                            pic_idx = if pic_idx == 0 { total - 1 } else { pic_idx - 1 };
+                        }
+                    }
+                    self.modal = Some(Modal::MercariZoom {
+                        cards,
+                        selected,
+                        pic_idx,
+                    });
+                }
+                KeyCode::Down | KeyCode::Char('j') | KeyCode::Char(']') => {
+                    if let Some(card) = cards.get(selected) {
+                        let total = card.photo_count();
+                        if total > 1 {
+                            pic_idx = (pic_idx + 1) % total;
+                        }
+                    }
+                    self.modal = Some(Modal::MercariZoom {
+                        cards,
+                        selected,
+                        pic_idx,
+                    });
                 }
                 KeyCode::Char('o') | KeyCode::Enter => {
                     if let Some(card) = cards.get(selected) {
                         let url = card.url.clone();
                         self.launch_browser(&url);
                     }
-                    self.modal = Some(Modal::MercariZoom { cards, selected });
+                    self.modal = Some(Modal::MercariZoom {
+                        cards,
+                        selected,
+                        pic_idx,
+                    });
                 }
                 KeyCode::Char('p') => {
                     if let Some(card) = cards.get(selected) {
-                        self.open_mercari_picture(card);
+                        self.open_mercari_picture(card, pic_idx);
                     }
-                    self.modal = Some(Modal::MercariZoom { cards, selected });
+                    self.modal = Some(Modal::MercariZoom {
+                        cards,
+                        selected,
+                        pic_idx,
+                    });
                 }
                 KeyCode::Char('c') => {
                     if let Some(card) = cards.get(selected) {
                         self.copy_to_clipboard(&card.url);
                     }
-                    self.modal = Some(Modal::MercariZoom { cards, selected });
+                    self.modal = Some(Modal::MercariZoom {
+                        cards,
+                        selected,
+                        pic_idx,
+                    });
                 }
-                _ => self.modal = Some(Modal::MercariZoom { cards, selected }),
+                _ => {
+                    self.modal = Some(Modal::MercariZoom {
+                        cards,
+                        selected,
+                        pic_idx,
+                    });
+                }
             },
             Modal::ChatHistory {
                 sessions,

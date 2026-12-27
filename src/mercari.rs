@@ -23,9 +23,65 @@ pub struct MercariProductCard {
     pub condition: String,
     pub url: String,
     pub photo_url: String,
+    #[serde(default)]
+    pub photo_urls: Vec<String>,
     pub description: String,
+    #[serde(default)]
+    pub relevance_note: String,
+    #[serde(default)]
+    pub relevance_rank: usize,
     #[serde(skip)]
     pub image_bytes: Option<Vec<u8>>,
+    #[serde(skip)]
+    pub images_bytes: Vec<Option<Vec<u8>>>,
+}
+
+impl MercariProductCard {
+    pub fn all_photo_urls(&self) -> Vec<String> {
+        if !self.photo_urls.is_empty() {
+            self.photo_urls.clone()
+        } else if !self.photo_url.is_empty() {
+            vec![self.photo_url.clone()]
+        } else {
+            Vec::new()
+        }
+    }
+
+    pub fn photo_count(&self) -> usize {
+        if !self.photo_urls.is_empty() {
+            self.photo_urls.len()
+        } else if !self.photo_url.is_empty() {
+            1
+        } else {
+            0
+        }
+    }
+
+    pub fn photo_bytes_at(&self, idx: usize) -> Option<&[u8]> {
+        self.images_bytes
+            .get(idx)
+            .and_then(|o| o.as_deref())
+            .or_else(|| {
+                if idx == 0 {
+                    self.image_bytes.as_deref()
+                } else {
+                    None
+                }
+            })
+    }
+
+    pub fn photo_url_at(&self, idx: usize) -> Option<&str> {
+        self.photo_urls
+            .get(idx)
+            .map(|s| s.as_str())
+            .or_else(|| {
+                if idx == 0 && !self.photo_url.is_empty() {
+                    Some(self.photo_url.as_str())
+                } else {
+                    None
+                }
+            })
+    }
 }
 
 /// Download Mercari product images in parallel for the given URLs.
@@ -52,21 +108,28 @@ pub async fn fetch_mercari_images_for_urls(urls: &[String]) -> Vec<Option<Vec<u8
     futures_util::future::join_all(img_futs).await
 }
 
-/// Refetch images for any Mercari cards whose `image_bytes` are missing (e.g. after restoring a chat).
-pub async fn refetch_mercari_card_images(cards: &[MercariProductCard]) -> Vec<(String, Vec<u8>)> {
-    let targets: Vec<&MercariProductCard> = cards
-        .iter()
-        .filter(|c| c.image_bytes.is_none() && !c.photo_url.is_empty())
-        .collect();
+/// Refetch images for any Mercari cards whose `image_bytes` or `images_bytes` are missing.
+pub async fn refetch_mercari_card_images(
+    cards: &[MercariProductCard],
+) -> Vec<(String, usize, Vec<u8>)> {
+    let mut targets: Vec<(String, usize, String)> = Vec::new();
+    for card in cards {
+        let urls = card.all_photo_urls();
+        for (idx, url) in urls.into_iter().enumerate() {
+            if !url.is_empty() && card.photo_bytes_at(idx).is_none() {
+                targets.push((card.id.clone(), idx, url));
+            }
+        }
+    }
     if targets.is_empty() {
         return Vec::new();
     }
-    let urls: Vec<String> = targets.iter().map(|c| c.photo_url.clone()).collect();
+    let urls: Vec<String> = targets.iter().map(|(_, _, u)| u.clone()).collect();
     let results = fetch_mercari_images_for_urls(&urls).await;
     targets
         .into_iter()
         .zip(results)
-        .filter_map(|(card, bytes_opt)| bytes_opt.map(|b| (card.id.clone(), b)))
+        .filter_map(|((id, idx, _), bytes_opt)| bytes_opt.map(|b| (id, idx, b)))
         .collect()
 }
 
@@ -881,15 +944,27 @@ pub async fn run_mercari_chat_search(
             .and_then(|v| v.as_str())
             .unwrap_or("Unknown");
         let url = item.get("url").and_then(|v| v.as_str()).unwrap_or("");
-        let photo_raw = detail
+        let mut photos: Vec<String> = detail
             .as_ref()
             .and_then(|d| d.get("photos"))
             .and_then(|p| p.as_array())
-            .and_then(|a| a.first())
-            .and_then(|v| v.as_str())
-            .or_else(|| item.get("image_url").and_then(|v| v.as_str()))
-            .unwrap_or("");
-        let photo = upgrade_mercari_photo_to_720px(photo_raw);
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|v| v.as_str())
+                    .map(upgrade_mercari_photo_to_720px)
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if photos.is_empty() {
+            if let Some(raw) = item.get("image_url").and_then(|v| v.as_str()) {
+                let up = upgrade_mercari_photo_to_720px(raw);
+                if !up.is_empty() {
+                    photos.push(up);
+                }
+            }
+        }
+        let photo = photos.first().cloned().unwrap_or_default();
         let desc = detail
             .as_ref()
             .and_then(|d| d.get("description"))
@@ -907,43 +982,57 @@ pub async fn run_mercari_chat_search(
             cond.to_string(),
             url.to_string(),
             photo,
+            photos,
             desc,
         ));
     }
 
-    // Download thumbnail images in parallel for the TUI overview & zoom modal
-    let photo_urls: Vec<String> = enriched
-        .iter()
-        .map(|(_, _, _, _, _, photo, _)| photo.clone())
-        .collect();
-    let img_results = fetch_mercari_images_for_urls(&photo_urls).await;
+    // Download all published product photos in parallel for the TUI overview & zoom modal
+    let mut flat_urls: Vec<String> = Vec::new();
+    let mut photo_counts: Vec<usize> = Vec::with_capacity(enriched.len());
+    for (_, _, _, _, _, _, photos, _) in &enriched {
+        photo_counts.push(photos.len());
+        flat_urls.extend(photos.iter().cloned());
+    }
+    let flat_bytes = fetch_mercari_images_for_urls(&flat_urls).await;
+    let mut bytes_iter = flat_bytes.into_iter();
 
     let cards: Vec<MercariProductCard> = enriched
         .iter()
-        .zip(img_results.into_iter())
+        .zip(photo_counts.into_iter())
+        .enumerate()
         .map(
-            |((id, name, price, cond, url, photo, desc), image_bytes)| MercariProductCard {
-                id: id.clone(),
-                name: name.clone(),
-                price: *price,
-                condition: cond.clone(),
-                url: url.clone(),
-                photo_url: photo.clone(),
-                description: desc.clone(),
-                image_bytes,
+            |(rank, ((id, name, price, cond, url, photo, photos, desc), count))| {
+                let images_bytes: Vec<Option<Vec<u8>>> = (&mut bytes_iter).take(count).collect();
+                let image_bytes = images_bytes.first().cloned().flatten();
+                MercariProductCard {
+                    id: id.clone(),
+                    name: name.clone(),
+                    price: *price,
+                    condition: cond.clone(),
+                    url: url.clone(),
+                    photo_url: photo.clone(),
+                    photo_urls: photos.clone(),
+                    description: desc.clone(),
+                    relevance_note: String::new(),
+                    relevance_rank: rank,
+                    image_bytes,
+                    images_bytes,
+                }
             },
         )
         .collect();
-    on_cards(cards);
+    on_cards(cards.clone());
 
     let mut catalog_text = String::new();
-    for (i, (_id, name, price, cond, url, photo, desc)) in enriched.iter().enumerate() {
+    for (i, (_id, name, price, cond, url, photo, photos, desc)) in enriched.iter().enumerate() {
         catalog_text.push_str(&format!(
-            "[{}] {} | ¥{} | {} | Link: {} | Photo: {}\n    Desc: {}\n",
+            "[{}] {} | ¥{} | {} | {} photos | Link: {} | Photo: {}\n    Desc: {}\n",
             i + 1,
             name,
             price,
             cond,
+            photos.len(),
             url,
             photo,
             desc
@@ -951,7 +1040,7 @@ pub async fn run_mercari_chat_search(
     }
 
     on_event(StreamEvent::Status(format!(
-        "evaluating matches with {model}..."
+        "evaluating & ranking matches with {model}..."
     )));
 
     let eval_prompt = format!(
@@ -960,9 +1049,10 @@ pub async fn run_mercari_chat_search(
          Real listings fetched from jp.mercari.com:\n{catalog_text}\n\
          Instructions:\n\
          - ONLY discuss the numbered listings [1]..[{}] above. NEVER invent, modify, or guess any product, price, spec, or URL.\n\
+         - Start your response with one line per listing ordered from MOST relevant to LEAST relevant to the user's criteria, using this exact format:\n\
+           RANK [N]: <1 concise sentence explaining why this item matches or misses the user's criteria>\n\
+         - After the RANK lines, add a brief overall recommendation summarizing condition/battery/color notes from descriptions.\n\
          - If a spec (RAM, SoC, battery health, SIM-free) is not written in the title or description, say \"not listed in description\"—never guess.\n\
-         - Refer to each item by its number [1], [2], etc. and exact title/price.\n\
-         - Summarize condition/battery/color notes from its description, and honestly say if a listing does not match the user's criteria.\n\
          - Do NOT write URLs yourself (exact verified links are appended automatically below).",
         enriched.len()
     );
@@ -971,20 +1061,36 @@ pub async fn run_mercari_chat_search(
         "model": model,
         "messages": [{"role": "user", "content": eval_prompt}],
         "temperature": 0.1,
-        "max_tokens": 500,
+        "max_tokens": 550,
     });
 
     let (raw_answer, eval_reasoning, stats) = api
         .stream_chat_with_events(eval_body, |ev| on_event(ev))
         .await?;
 
+    let ranking = parse_mercari_ranking(&raw_answer, cards.len());
+    let ranked_cards: Vec<MercariProductCard> = ranking
+        .into_iter()
+        .enumerate()
+        .filter_map(|(rank_pos, (orig_idx, note))| {
+            cards.get(orig_idx).cloned().map(|mut c| {
+                c.relevance_rank = rank_pos;
+                c.relevance_note = note;
+                c
+            })
+        })
+        .collect();
+    if !ranked_cards.is_empty() {
+        on_cards(ranked_cards);
+    }
+
     let allowed_urls: Vec<&str> = enriched
         .iter()
-        .map(|(_, _, _, _, url, _, _)| url.as_str())
+        .map(|(_, _, _, _, url, _, _, _)| url.as_str())
         .collect();
     let allowed_ids: Vec<&str> = enriched
         .iter()
-        .map(|(id, _, _, _, _, _, _)| id.as_str())
+        .map(|(id, _, _, _, _, _, _, _)| id.as_str())
         .collect();
     let mut answer = sanitize_mercari_answer(&raw_answer, &allowed_urls, &allowed_ids);
 
@@ -998,7 +1104,7 @@ pub async fn run_mercari_chat_search(
 
     // Append a guaranteed verified links & photos block so the user always has exact clickable URLs
     let mut verified_block = format!("\n\nVerified jp.mercari.com listings (model: {model}):");
-    for (i, (_id, name, price, cond, url, photo, _desc)) in enriched.iter().enumerate() {
+    for (i, (_id, name, price, cond, url, photo, _photos, _desc)) in enriched.iter().enumerate() {
         verified_block.push_str(&format!(
             "\n\n{}. {} — ¥{} ({})\n   {}\n   Photo: {}",
             i + 1,
@@ -1017,6 +1123,56 @@ pub async fn run_mercari_chat_search(
     answer.push_str(&verified_block);
 
     Ok((answer, full_reasoning, stats))
+}
+
+/// Parse `RANK [N]: <comment>` lines from the LLM's evaluation into ordered `(0_based_idx, comment)` pairs.
+pub fn parse_mercari_ranking(raw: &str, count: usize) -> Vec<(usize, String)> {
+    let mut out = Vec::with_capacity(count);
+    let mut seen = vec![false; count];
+    for line in raw.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let Some(open) = trimmed.find('[') else {
+            continue;
+        };
+        let Some(close_rel) = trimmed[open + 1..].find(']') else {
+            continue;
+        };
+        let prefix = trimmed[..open].trim();
+        let prefix_upper = prefix.to_ascii_uppercase();
+        let looks_like_rank_prefix = prefix.is_empty()
+            || prefix_upper.starts_with("RANK")
+            || prefix.ends_with('.')
+            || prefix.ends_with('-')
+            || prefix.ends_with('*');
+        if !looks_like_rank_prefix {
+            continue;
+        }
+        let num_str = trimmed[open + 1..open + 1 + close_rel].trim();
+        let Ok(one_based) = num_str.parse::<usize>() else {
+            continue;
+        };
+        if one_based == 0 || one_based > count {
+            continue;
+        }
+        let idx = one_based - 1;
+        if seen[idx] {
+            continue;
+        }
+        let rest = trimmed[open + 1 + close_rel + 1..]
+            .trim_start_matches(|c: char| c == ':' || c == '-' || c == '—' || c.is_whitespace())
+            .trim();
+        seen[idx] = true;
+        out.push((idx, rest.to_string()));
+    }
+    for (idx, was_seen) in seen.into_iter().enumerate() {
+        if !was_seen {
+            out.push((idx, String::new()));
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1109,5 +1265,24 @@ mod tests {
         assert!(!clean.contains("m88888888888"));
         assert!(clean.contains("[unverified-link-removed]"));
         assert!(clean.contains("[unverified-id-removed]"));
+    }
+
+    #[test]
+    fn test_parse_mercari_ranking() {
+        let raw = "RANK [3]: Best match, SIM-free white Pixel 10 under budget.\n\
+                   RANK [1]: Good condition, slightly higher price.\n\
+                   - [2]: Missing battery details.";
+        let ranked = parse_mercari_ranking(raw, 4);
+        assert_eq!(ranked.len(), 4);
+        assert_eq!(
+            ranked[0],
+            (2, "Best match, SIM-free white Pixel 10 under budget.".to_string())
+        );
+        assert_eq!(
+            ranked[1],
+            (0, "Good condition, slightly higher price.".to_string())
+        );
+        assert_eq!(ranked[2], (1, "Missing battery details.".to_string()));
+        assert_eq!(ranked[3], (3, String::new()));
     }
 }

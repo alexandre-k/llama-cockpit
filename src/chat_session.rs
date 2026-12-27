@@ -120,9 +120,17 @@ pub fn extract_mercari_cards_from_history(history: &[ChatMessage]) -> Vec<Mercar
                         price: cur_price,
                         condition: cur_cond.clone(),
                         url: cur_url.clone(),
-                        photo_url,
+                        photo_url: photo_url.clone(),
+                        photo_urls: if photo_url.is_empty() {
+                            Vec::new()
+                        } else {
+                            vec![photo_url]
+                        },
                         description: String::new(),
+                        relevance_note: String::new(),
+                        relevance_rank: cards.len(),
                         image_bytes: None,
+                        images_bytes: Vec::new(),
                     });
                     cur_url.clear();
                 }

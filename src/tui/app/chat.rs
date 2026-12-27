@@ -6,7 +6,10 @@ impl App {
             .chat
             .mercari_cards
             .iter()
-            .filter(|p| p.card.image_bytes.is_none() && !p.card.photo_url.is_empty())
+            .filter(|p| {
+                let urls = p.card.all_photo_urls();
+                (0..urls.len()).any(|idx| p.card.photo_bytes_at(idx).is_none())
+            })
             .map(|p| p.card.clone())
             .collect();
         if missing.is_empty() {
@@ -632,11 +635,15 @@ impl App {
         None
     }
 
-    pub(super) fn open_mercari_picture(&mut self, card: &crate::mercari::MercariProductCard) {
-        if let Some(ref bytes) = card.image_bytes {
+    pub(super) fn open_mercari_picture(
+        &mut self,
+        card: &crate::mercari::MercariProductCard,
+        pic_idx: usize,
+    ) {
+        if let Some(bytes) = card.photo_bytes_at(pic_idx) {
             let dir = self.cfg.llm_home.join("chats").join("images");
             if std::fs::create_dir_all(&dir).is_ok() {
-                let path = dir.join(format!("{}.jpg", card.id));
+                let path = dir.join(format!("{}_{}.jpg", card.id, pic_idx + 1));
                 if std::fs::write(&path, bytes).is_ok() {
                     let s = path.display().to_string();
                     self.launch_browser(&s);
@@ -644,8 +651,8 @@ impl App {
                 }
             }
         }
-        if !card.photo_url.is_empty() {
-            let url = crate::mercari::upgrade_mercari_photo_to_720px(&card.photo_url);
+        if let Some(url) = card.photo_url_at(pic_idx) {
+            let url = crate::mercari::upgrade_mercari_photo_to_720px(url);
             self.launch_browser(&url);
             return;
         }
@@ -879,7 +886,21 @@ impl App {
                         .map(|p| p.card.clone())
                         .collect();
                     let selected = self.chat.mercari_sel.min(self.chat.mercari_cards.len() - 1);
-                    self.open_modal(Modal::MercariZoom { cards, selected });
+                    self.open_modal(Modal::MercariZoom {
+                        cards,
+                        selected,
+                        pic_idx: 0,
+                    });
+                }
+            }
+            KeyCode::Char('s') => {
+                if !self.chat.mercari_cards.is_empty() {
+                    self.chat.mercari_sort = self.chat.mercari_sort.next();
+                    self.chat.sort_mercari_cards();
+                    self.toast(
+                        format!("Sorted Mercari cards by: {}", self.chat.mercari_sort.label()),
+                        ToastKind::Info,
+                    );
                 }
             }
             KeyCode::Char('o') => {
@@ -929,7 +950,7 @@ impl App {
                     .get(self.chat.mercari_sel)
                     .map(|p| p.card.clone())
                 {
-                    self.open_mercari_picture(&card);
+                    self.open_mercari_picture(&card, 0);
                 }
             }
             KeyCode::Char('v') => {

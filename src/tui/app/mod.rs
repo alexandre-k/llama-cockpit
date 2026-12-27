@@ -193,6 +193,7 @@ pub enum Modal {
     MercariZoom {
         cards: Vec<crate::mercari::MercariProductCard>,
         selected: usize,
+        pic_idx: usize,
     },
     /// Recover a previous chat conversation from `~/llm/chats`.
     ChatHistory {
@@ -797,7 +798,22 @@ impl App {
                     .collect();
                 self.chat.mercari_zoom_image = None;
                 self.chat.mercari_sel = 0;
+                self.chat.sort_mercari_cards();
                 self.chat.show_mercari_overview = !self.chat.mercari_cards.is_empty();
+                if let Some(Modal::MercariZoom { selected, pic_idx, .. }) = self.modal.take() {
+                    let zoom_cards: Vec<_> = self
+                        .chat
+                        .mercari_cards
+                        .iter()
+                        .map(|p| p.card.clone())
+                        .collect();
+                    let sel = selected.min(zoom_cards.len().saturating_sub(1));
+                    self.modal = Some(Modal::MercariZoom {
+                        cards: zoom_cards,
+                        selected: sel,
+                        pic_idx,
+                    });
+                }
             }
             AppEvent::MercariImagesRefetched(imgs) => {
                 self.chat.apply_mercari_images(imgs);

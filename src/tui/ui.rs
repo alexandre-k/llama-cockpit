@@ -579,7 +579,11 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal, chat: &mut tabs::chat:
                 rect,
             );
         }
-        Modal::MercariZoom { cards, selected } => {
+        Modal::MercariZoom {
+            cards,
+            selected,
+            pic_idx,
+        } => {
             let rect = centered_rect(area, 94, 92);
             f.render_widget(Clear, rect);
             let n = cards.len();
@@ -587,9 +591,15 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal, chat: &mut tabs::chat:
             let Some(card) = cards.get(idx) else {
                 return;
             };
+            let total_pics = card.photo_count();
+            let cur_pic = if total_pics == 0 {
+                0
+            } else {
+                (*pic_idx).min(total_pics - 1)
+            };
             let outer = Block::default()
                 .title(format!(
-                    " Mercari Product ({}/{n} · ←/→ switch · p: 720px pic · c: copy · o/Enter: open · Esc: close) ",
+                    " Mercari Product ({}/{n} · ←/→ item · ↑/↓ pic · p: 720px pic · c: copy · o/Enter: open · Esc: close) ",
                     idx + 1
                 ))
                 .borders(Borders::ALL)
@@ -605,26 +615,34 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal, chat: &mut tabs::chat:
                 ])
                 .split(inner);
 
+            let pic_title = if total_pics > 0 {
+                format!(" Picture ({}/{}) ", cur_pic + 1, total_pics)
+            } else {
+                " Picture ".to_string()
+            };
             let img_block = Block::default()
-                .title(" Picture ")
+                .title(pic_title)
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(MUTED));
             let img_inner = img_block.inner(cols[0]);
             f.render_widget(img_block, cols[0]);
-            if let Some(ref bytes) = card.image_bytes {
+            if let Some(bytes) = card.photo_bytes_at(cur_pic) {
                 let needs_rebuild = match chat.mercari_zoom_image {
-                    Some((ref cached_id, _)) => cached_id != &card.id,
+                    Some((ref cached_id, cached_pic, _)) => {
+                        cached_id != &card.id || cached_pic != cur_pic
+                    }
                     None => true,
                 };
                 if needs_rebuild {
                     chat.mercari_zoom_image = image::load_from_memory(bytes).ok().map(|img| {
                         (
                             card.id.clone(),
+                            cur_pic,
                             chat.image_picker.new_resize_protocol(img),
                         )
                     });
                 }
-                if let Some((_, ref mut img_state)) = chat.mercari_zoom_image {
+                if let Some((_, _, ref mut img_state)) = chat.mercari_zoom_image {
                     f.render_stateful_widget(
                         StatefulImage::default().resize(Resize::Fit(None)),
                         img_inner,
@@ -648,7 +666,7 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal, chat: &mut tabs::chat:
                 .title(" Details ")
                 .borders(Borders::ALL)
                 .border_style(Style::default().fg(MUTED));
-            let detail_lines = vec![
+            let mut detail_lines = vec![
                 Line::from(Span::styled(
                     card.name.clone(),
                     Style::default().fg(FG).add_modifier(Modifier::BOLD),
@@ -673,10 +691,21 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal, chat: &mut tabs::chat:
                         .fg(ACCENT)
                         .add_modifier(Modifier::UNDERLINED),
                 )),
-                Line::from(""),
-                Line::from(Span::styled("Description:", Style::default().fg(MUTED))),
-                Line::from(card.description.clone()),
             ];
+            if !card.relevance_note.is_empty() {
+                detail_lines.push(Line::from(""));
+                detail_lines.push(Line::from(Span::styled(
+                    "Why LLM picked it:",
+                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                )));
+                detail_lines.push(Line::from(card.relevance_note.clone()));
+            }
+            detail_lines.push(Line::from(""));
+            detail_lines.push(Line::from(Span::styled(
+                "Description:",
+                Style::default().fg(MUTED),
+            )));
+            detail_lines.push(Line::from(card.description.clone()));
             f.render_widget(
                 Paragraph::new(detail_lines)
                     .block(detail_block)

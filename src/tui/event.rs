@@ -56,7 +56,7 @@ pub enum AppEvent {
     ChatNotice(String),
     MemorySearchLoaded(Vec<MemorySearchItem>),
     MercariResults(Vec<MercariProductCard>),
-    MercariImagesRefetched(Vec<(String, Vec<u8>)>),
+    MercariImagesRefetched(Vec<(String, usize, Vec<u8>)>),
     VideoMakerError(String),
 
     // Logs (Watch / Errors / Show)

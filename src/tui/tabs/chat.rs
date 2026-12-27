@@ -20,6 +20,32 @@ use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum MercariSortMode {
+    #[default]
+    Relevance,
+    PriceAsc,
+    PriceDesc,
+}
+
+impl MercariSortMode {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Relevance => "Relevance",
+            Self::PriceAsc => "Price ↑",
+            Self::PriceDesc => "Price ↓",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Self::Relevance => Self::PriceAsc,
+            Self::PriceAsc => Self::PriceDesc,
+            Self::PriceDesc => Self::Relevance,
+        }
+    }
+}
+
 pub struct MercariCardPreview {
     pub card: MercariProductCard,
     pub thumb_state: Option<StatefulProtocol>,
@@ -149,9 +175,10 @@ pub struct ChatState {
     pub chat_log_path: Option<PathBuf>,
     pub mercari_cards: Vec<MercariCardPreview>,
     pub mercari_sel: usize,
+    pub mercari_sort: MercariSortMode,
     pub show_mercari_overview: bool,
     pub image_picker: Picker,
-    pub mercari_zoom_image: Option<(String, StatefulProtocol)>,
+    pub mercari_zoom_image: Option<(String, usize, StatefulProtocol)>,
     pub link_regions: RefCell<Vec<LinkHitbox>>,
     pub avatar_enabled: bool,
     pub avatar_mode: AvatarMode,
@@ -185,6 +212,7 @@ impl ChatState {
             chat_log_path: None,
             mercari_cards: Vec::new(),
             mercari_sel: 0,
+            mercari_sort: MercariSortMode::Relevance,
             show_mercari_overview: false,
             image_picker: Picker::halfblocks(),
             mercari_zoom_image: None,
@@ -227,7 +255,34 @@ impl ChatState {
             .collect();
         self.mercari_zoom_image = None;
         self.mercari_sel = 0;
+        self.mercari_sort = MercariSortMode::Relevance;
+        self.sort_mercari_cards();
         self.show_mercari_overview = !self.mercari_cards.is_empty();
+    }
+
+    pub fn sort_mercari_cards(&mut self) {
+        let sel_id = self
+            .mercari_cards
+            .get(self.mercari_sel)
+            .map(|p| p.card.id.clone());
+        match self.mercari_sort {
+            MercariSortMode::Relevance => {
+                self.mercari_cards.sort_by_key(|p| p.card.relevance_rank);
+            }
+            MercariSortMode::PriceAsc => {
+                self.mercari_cards
+                    .sort_by_key(|p| (p.card.price, p.card.relevance_rank));
+            }
+            MercariSortMode::PriceDesc => {
+                self.mercari_cards
+                    .sort_by_key(|p| (std::cmp::Reverse(p.card.price), p.card.relevance_rank));
+            }
+        }
+        if let Some(id) = sel_id {
+            if let Some(pos) = self.mercari_cards.iter().position(|p| p.card.id == id) {
+                self.mercari_sel = pos;
+            }
+        }
     }
 
     pub fn set_image_picker(&mut self, picker: Picker) {
@@ -238,16 +293,22 @@ impl ChatState {
         }
     }
 
-    pub fn apply_mercari_images(&mut self, images: Vec<(String, Vec<u8>)>) {
-        for (id, bytes) in images {
+    pub fn apply_mercari_images(&mut self, images: Vec<(String, usize, Vec<u8>)>) {
+        for (id, pic_idx, bytes) in images {
             for preview in &mut self.mercari_cards {
                 if preview.card.id == id {
-                    preview.card.image_bytes = Some(bytes.clone());
-                    preview.refresh_image(&self.image_picker);
+                    if preview.card.images_bytes.len() <= pic_idx {
+                        preview.card.images_bytes.resize(pic_idx + 1, None);
+                    }
+                    preview.card.images_bytes[pic_idx] = Some(bytes.clone());
+                    if pic_idx == 0 {
+                        preview.card.image_bytes = Some(bytes.clone());
+                        preview.refresh_image(&self.image_picker);
+                    }
                 }
             }
-            if let Some((ref zoom_id, _)) = self.mercari_zoom_image {
-                if zoom_id == &id {
+            if let Some((ref zoom_id, zoom_pic, _)) = self.mercari_zoom_image {
+                if zoom_id == &id && zoom_pic == pic_idx {
                     self.mercari_zoom_image = None;
                 }
             }
@@ -400,8 +461,9 @@ fn render_mercari_overview(f: &mut Frame, area: Rect, state: &mut ChatState) {
         .map(|c| c.card.url.as_str())
         .unwrap_or("");
     let title = format!(
-        " Mercari Overview ({}/{n} · ←/→ select · z: zoom · c: copy · o: open · v: hide) {} ",
+        " Mercari Overview ({}/{n} · Sort: {} · ←/→ select · s: sort · z: zoom · o: open · v: hide) {} ",
         sel + 1,
+        state.mercari_sort.label(),
         sel_url
     );
     let block = Block::default()
@@ -447,7 +509,7 @@ fn render_mercari_overview(f: &mut Frame, area: Rect, state: &mut ChatState) {
             .constraints([Constraint::Length(17), Constraint::Min(10)])
             .split(card_inner);
 
-        let (card_name, card_price, card_condition, card_url) = {
+        let (card_name, card_price, card_condition, card_url, card_note, photo_cnt) = {
             let item = &mut state.mercari_cards[idx];
             if let Some(ref mut img_state) = item.thumb_state {
                 f.render_stateful_widget(
@@ -466,11 +528,18 @@ fn render_mercari_overview(f: &mut Frame, area: Rect, state: &mut ChatState) {
                 item.card.price,
                 item.card.condition.clone(),
                 item.card.url.clone(),
+                item.card.relevance_note.clone(),
+                item.card.photo_count(),
             )
         };
 
         let info_w = split[1].width.saturating_sub(1) as usize;
-        let info_lines = vec![
+        let meta_line = if photo_cnt > 1 {
+            format!("{card_condition} · {photo_cnt} pics")
+        } else {
+            card_condition
+        };
+        let mut info_lines = vec![
             Line::from(Span::styled(
                 truncate_display(&card_name, info_w),
                 Style::default().fg(FG).add_modifier(Modifier::BOLD),
@@ -480,22 +549,32 @@ fn render_mercari_overview(f: &mut Frame, area: Rect, state: &mut ChatState) {
                 Style::default().fg(OK).add_modifier(Modifier::BOLD),
             )),
             Line::from(Span::styled(
-                truncate_display(&card_condition, info_w),
+                truncate_display(&meta_line, info_w),
                 Style::default().fg(MUTED),
             )),
-            Line::from(Span::styled(
-                card_url.clone(),
-                Style::default()
-                    .fg(ACCENT)
-                    .add_modifier(Modifier::UNDERLINED),
-            )),
         ];
+        let link_row_offset: u16;
+        if !card_note.is_empty() && split[1].height >= 5 {
+            info_lines.push(Line::from(Span::styled(
+                truncate_display(&card_note, info_w),
+                Style::default().fg(ACCENT),
+            )));
+            link_row_offset = 4;
+        } else {
+            link_row_offset = 3;
+        }
+        info_lines.push(Line::from(Span::styled(
+            card_url.clone(),
+            Style::default()
+                .fg(ACCENT)
+                .add_modifier(Modifier::UNDERLINED),
+        )));
         f.render_widget(Paragraph::new(info_lines), split[1]);
-        if !card_url.is_empty() && split[1].height >= 4 {
+        if !card_url.is_empty() && split[1].height > link_row_offset {
             state.link_regions.borrow_mut().push(LinkHitbox {
                 rect: Rect {
                     x: split[1].x,
-                    y: split[1].y + 3,
+                    y: split[1].y + link_row_offset,
                     width: split[1].width,
                     height: 1,
                 },
