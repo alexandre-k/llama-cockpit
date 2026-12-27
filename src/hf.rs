@@ -1,19 +1,20 @@
 //! Hugging Face OAuth 2.0 Device Code & PKCE login and token resolution
 //! (delegates core OAuth/token logic to the `hf-oauth` crate).
 
-use crate::config::{say, AppConfig};
-use anyhow::{anyhow, Result};
+use crate::config::{AppConfig, say};
+use anyhow::{Result, anyhow};
 use std::path::PathBuf;
 
 pub use hf_oauth::{
-    discover_oidc, hf_base, hf_client_id, is_headless_or_ssh, is_hf_auth_host, start_device_flow,
-    HfDeviceCode, StoredHfClient, StoredHfToken,
+    HfDeviceCode, StoredHfClient, StoredHfToken, discover_oidc, hf_base, hf_client_id,
+    is_headless_or_ssh, is_hf_auth_host, start_device_flow,
 };
 
 pub fn token_path(cfg: &AppConfig) -> PathBuf {
     hf_oauth::token_path(&cfg.llm_home)
 }
 
+#[allow(dead_code)]
 pub fn client_path(cfg: &AppConfig) -> PathBuf {
     hf_oauth::client_path(&cfg.llm_home)
 }
@@ -73,13 +74,18 @@ pub async fn cmd_login(cfg: &AppConfig, token_opt: Option<&str>) -> Result<()> {
     if let Some(tok) = token_opt {
         let stored = save_manual_token(cfg, tok).await?;
         let who = stored.username.as_deref().unwrap_or("Hugging Face");
-        say(&format!("Saved Hugging Face token for {who} ({})", token_path(cfg).display()));
+        say(&format!(
+            "Saved Hugging Face token for {who} ({})",
+            token_path(cfg).display()
+        ));
         return Ok(());
     }
     let base = hf_base();
     if let Some(client_id) = hf_client_id() {
         if is_headless_or_ssh() {
-            let dc = start_device_flow(&base, &client_id).await.map_err(|e| anyhow!(e))?;
+            let dc = start_device_flow(&base, &client_id)
+                .await
+                .map_err(|e| anyhow!(e))?;
             println!("Open {}", dc.verification_uri);
             println!("Enter code: {} (waiting for approval...)", dc.user_code);
             let stored = poll_device_token(cfg, &base, &client_id, &dc)
@@ -91,9 +97,10 @@ pub async fn cmd_login(cfg: &AppConfig, token_opt: Option<&str>) -> Result<()> {
         }
     } else if is_headless_or_ssh() {
         let oidc = discover_oidc(&base).await;
-        let reg = hf_oauth::register_dynamic_client(&cfg.llm_home, &base, "http://127.0.0.1/callback")
-            .await
-            .map_err(|e| anyhow!(e))?;
+        let reg =
+            hf_oauth::register_dynamic_client(&cfg.llm_home, &base, "http://127.0.0.1/callback")
+                .await
+                .map_err(|e| anyhow!(e))?;
         if oidc.device_authorization_endpoint.is_some() {
             if let Ok(dc) = start_device_flow(&base, &reg.client_id).await {
                 println!("Open {}", dc.verification_uri);
@@ -112,8 +119,9 @@ pub async fn cmd_login(cfg: &AppConfig, token_opt: Option<&str>) -> Result<()> {
         );
     }
 
-    let (listener, client, auth_url, state, verifier) =
-        prepare_pkce_login(cfg, &base).await.map_err(|e| anyhow!(e))?;
+    let (listener, client, auth_url, state, verifier) = prepare_pkce_login(cfg, &base)
+        .await
+        .map_err(|e| anyhow!(e))?;
     println!("Open this URL in your browser to sign in to Hugging Face:\n  {auth_url}\n");
     let _ = std::process::Command::new("xdg-open")
         .arg(&auth_url)

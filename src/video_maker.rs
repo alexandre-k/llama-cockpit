@@ -5,7 +5,7 @@ use std::fs;
 use tokio::net::TcpStream;
 use tokio::sync::mpsc;
 use tokio_tungstenite::tungstenite::Message;
-use tokio_tungstenite::{connect_async, MaybeTlsStream, WebSocketStream};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 pub const DEFAULT_VIDEO_MAKER_WS_URL: &str = "ws://127.0.0.1:3000/ws/speak";
 
@@ -135,7 +135,8 @@ impl SentenceChunker {
                     let Some(nc) = next_char else {
                         return None;
                     };
-                    let is_decimal = prev_char.is_some_and(|p| p.is_ascii_digit()) && nc.is_ascii_digit();
+                    let is_decimal =
+                        prev_char.is_some_and(|p| p.is_ascii_digit()) && nc.is_ascii_digit();
                     let is_ellipsis = nc == '.';
                     if !is_decimal && !is_ellipsis {
                         return Some(next_byte);
@@ -223,7 +224,9 @@ impl VideoMakerClient {
             record,
             text,
             lang: lang.to_string(),
-            voice: voice.filter(|v| !v.trim().is_empty()).map(|v| v.to_string()),
+            voice: voice
+                .filter(|v| !v.trim().is_empty())
+                .map(|v| v.to_string()),
         });
     }
 
@@ -328,12 +331,18 @@ mod tests {
             turn_id: "turn-123".into(),
         };
         let ve: serde_json::Value = serde_json::to_value(&end).unwrap();
-        assert_eq!(ve, serde_json::json!({"type": "end_turn", "turn_id": "turn-123"}));
+        assert_eq!(
+            ve,
+            serde_json::json!({"type": "end_turn", "turn_id": "turn-123"})
+        );
 
         let intr = VideoMakerMessage::Interrupt {
             turn_id: "turn-123".into(),
         };
         let vi: serde_json::Value = serde_json::to_value(&intr).unwrap();
-        assert_eq!(vi, serde_json::json!({"type": "interrupt", "turn_id": "turn-123"}));
+        assert_eq!(
+            vi,
+            serde_json::json!({"type": "interrupt", "turn_id": "turn-123"})
+        );
     }
 }

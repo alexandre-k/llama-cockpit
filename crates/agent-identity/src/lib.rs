@@ -9,13 +9,13 @@
 //! - `agent-keys-public.json`: the public key, ready to publish anywhere on https.
 //! - `agent-address`: where it is published, by this app (`github.rs`) or by you.
 
-use anyhow::{anyhow, bail, Context, Result};
-use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD as B64};
+use anyhow::{Context, Result, anyhow, bail};
 use base64::Engine;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD as B64};
 use ed25519_dalek::{Signer as _, SigningKey};
 use rand::RngCore;
 use reqwest::Url;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
@@ -42,13 +42,14 @@ impl Signing {
     pub fn from_env() -> Self {
         let on = std::env::var("LLM_AGENT_SIGN")
             .ok()
-            .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+            .map(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
             .unwrap_or(false);
-        if on {
-            Self::On
-        } else {
-            Self::Off
-        }
+        if on { Self::On } else { Self::Off }
     }
 
     pub fn next(self) -> Self {
@@ -103,10 +104,10 @@ pub fn status(home: &Path, is_published: bool) -> IdentityStatus {
         return IdentityStatus::Disabled;
     };
     if is_published {
-        if let Some(user) = Url::parse(&url)
-            .ok()
-            .and_then(|u| u.path_segments().and_then(|mut s| s.next().map(String::from)))
-        {
+        if let Some(user) = Url::parse(&url).ok().and_then(|u| {
+            u.path_segments()
+                .and_then(|mut s| s.next().map(String::from))
+        }) {
             return IdentityStatus::GitHub { user, url };
         }
     }
@@ -131,7 +132,10 @@ pub fn exists(home: &Path) -> bool {
 
 /// The address where the public key is published, as you gave it.
 pub fn address(home: &Path) -> Option<String> {
-    fs::read_to_string(address_path(home)).ok().map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+    fs::read_to_string(address_path(home))
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
 }
 
 pub fn set_address(home: &Path, address: &str) -> Result<()> {
@@ -144,8 +148,12 @@ pub fn set_address(home: &Path, address: &str) -> Result<()> {
 
 fn check_address(address: &str) -> Result<Url> {
     // It goes into a header between quotes.
-    let plain = address.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'\\'));
-    let url = Url::parse(address).ok().filter(|u| plain && u.scheme() == "https" && u.host_str().is_some());
+    let plain = address
+        .bytes()
+        .all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'\\'));
+    let url = Url::parse(address)
+        .ok()
+        .filter(|u| plain && u.scheme() == "https" && u.host_str().is_some());
     url.ok_or_else(|| anyhow!("The address of your public key starts with https:// and is the file's own, such as https://example.com/agent.json"))
 }
 
@@ -155,7 +163,9 @@ fn public_jwk(x: &str) -> Value {
 
 /// The key's name: the thumbprint of RFC 7638.
 fn thumbprint(x: &str) -> String {
-    B64.encode(Sha256::digest(format!(r#"{{"crv":"Ed25519","kty":"OKP","x":"{x}"}}"#)))
+    B64.encode(Sha256::digest(format!(
+        r#"{{"crv":"Ed25519","kty":"OKP","x":"{x}"}}"#
+    )))
 }
 
 /// What anyone may know of a key: these four fields, for a real key.
@@ -195,7 +205,13 @@ pub fn create(home: &Path) -> Result<String> {
     fs::create_dir_all(&home)?;
     write_private(&secret_path(home), &secret.to_string())?;
     let public = public_jwk_of(&x).context("no key")?;
-    fs::write(public_path(home), format!("{}\n", serde_json::to_string_pretty(&json!({"keys": [public]}))?))?;
+    fs::write(
+        public_path(home),
+        format!(
+            "{}\n",
+            serde_json::to_string_pretty(&json!({"keys": [public]}))?
+        ),
+    )?;
     Ok(thumbprint(&x))
 }
 
@@ -229,18 +245,35 @@ impl Signer {
         {
             let mode = meta.permissions().mode();
             if mode & 0o077 != 0 {
-                bail!("Others can read {}. Run: chmod 600 {}", path.display(), path.display());
+                bail!(
+                    "Others can read {}. Run: chmod 600 {}",
+                    path.display(),
+                    path.display()
+                );
             }
         }
         #[cfg(not(unix))]
         let _ = meta;
-        let agent = address(home).ok_or_else(|| anyhow!("Your public key isn't published yet: llm agent identity publish"))?;
+        let agent = address(home).ok_or_else(|| {
+            anyhow!("Your public key isn't published yet: llm agent identity publish")
+        })?;
         check_address(&agent)?;
-        let jwk: Value = serde_json::from_str(&fs::read_to_string(&path)?).map_err(|_| anyhow!("{} is not a key", path.display()))?;
-        let seed = jwk["d"].as_str().and_then(|d| B64.decode(d).ok()).and_then(|d| <[u8; 32]>::try_from(d).ok());
-        let key = SigningKey::from_bytes(&seed.with_context(|| format!("{} is not a key", path.display()))?);
+        let jwk: Value = serde_json::from_str(&fs::read_to_string(&path)?)
+            .map_err(|_| anyhow!("{} is not a key", path.display()))?;
+        let seed = jwk["d"]
+            .as_str()
+            .and_then(|d| B64.decode(d).ok())
+            .and_then(|d| <[u8; 32]>::try_from(d).ok());
+        let key = SigningKey::from_bytes(
+            &seed.with_context(|| format!("{} is not a key", path.display()))?,
+        );
         let keyid = thumbprint(&B64.encode(key.verifying_key().as_bytes()));
-        Ok(Some(Self { key, keyid, agent, bad: how == Signing::Bad }))
+        Ok(Some(Self {
+            key,
+            keyid,
+            agent,
+            bad: how == Signing::Bad,
+        }))
     }
 
     pub fn agent(&self) -> &str {
@@ -289,20 +322,34 @@ impl Signer {
             .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| e.to_string())?;
-        let r = http.get(url.clone()).send().await.map_err(|_| format!("{url} can't be reached"))?;
+        let r = http
+            .get(url.clone())
+            .send()
+            .await
+            .map_err(|_| format!("{url} can't be reached"))?;
         if r.status().is_redirection() {
-            return Err(format!("{url} sends you on to another address: use that one"));
+            return Err(format!(
+                "{url} sends you on to another address: use that one"
+            ));
         }
         if r.status() != 200 {
             return Err(format!("{url} answers {}", r.status()));
         }
-        let set: Value = r.text().await.ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
-        self.listed(&set).then_some(()).ok_or_else(|| format!("{url} does not list this key: publish the public file there"))
+        let set: Value = r
+            .text()
+            .await
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .unwrap_or_default();
+        self.listed(&set)
+            .then_some(())
+            .ok_or_else(|| format!("{url} does not list this key: publish the public file there"))
     }
 
     fn listed(&self, set: &Value) -> bool {
         let keys = set["keys"].as_array().into_iter().flatten();
-        keys.filter_map(|k| k["x"].as_str()).any(|x| thumbprint(x) == self.keyid)
+        keys.filter_map(|k| k["x"].as_str())
+            .any(|x| thumbprint(x) == self.keyid)
     }
 }
 

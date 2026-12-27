@@ -77,7 +77,11 @@ where
     let mut seen: HashMap<String, usize> = HashMap::new();
     let mut out = Vec::new();
     for (label, role, fallback_handle) in entries {
-        let mut base = normalize_handle(if label.is_empty() { fallback_handle } else { label });
+        let mut base = normalize_handle(if label.is_empty() {
+            fallback_handle
+        } else {
+            label
+        });
         if base.is_empty() {
             base = "agent".to_string();
         }
@@ -88,7 +92,11 @@ where
         } else {
             format!("{base}-{}", *count)
         };
-        let display_label = if label.is_empty() { handle.clone() } else { label.to_string() };
+        let display_label = if label.is_empty() {
+            handle.clone()
+        } else {
+            label.to_string()
+        };
         out.push(MentionTarget::new(handle, display_label, role));
     }
     out
@@ -162,10 +170,7 @@ pub fn filter_mention_candidates<'a>(
 ///
 /// Emails such as `me@example.org` are ignored because `@` must be at the start of `text`
 /// or preceded by a non-word character, and the handle must end at a non-handle character.
-pub fn parse_agent_mentions<'a>(
-    text: &str,
-    targets: &'a [MentionTarget],
-) -> ParsedMentions<'a> {
+pub fn parse_agent_mentions<'a>(text: &str, targets: &'a [MentionTarget]) -> ParsedMentions<'a> {
     let by_handle: HashMap<String, &'a MentionTarget> = targets
         .iter()
         .map(|t| (t.handle.to_ascii_lowercase(), t))
@@ -253,7 +258,11 @@ mod tests {
     fn sample_targets() -> Vec<MentionTarget> {
         vec![
             MentionTarget::new("doctor", "Doctor", "Ask Ayurveda & Chinese medicine models"),
-            MentionTarget::new("mercari", "Mercari", "Search jp.mercari.com via local mercari-mcp"),
+            MentionTarget::new(
+                "mercari",
+                "Mercari",
+                "Search jp.mercari.com via local mercari-mcp",
+            ),
         ]
     }
 
@@ -261,10 +270,8 @@ mod tests {
     fn test_normalize_handle_and_dedup() {
         assert_eq!(normalize_handle("DeepWiki"), "deepwiki");
         assert_eq!(normalize_handle("Demo page!"), "demo-page");
-        let built = build_mention_targets([
-            ("Demo Page", "First", "a"),
-            ("Demo Page", "Second", "b"),
-        ]);
+        let built =
+            build_mention_targets([("Demo Page", "First", "a"), ("Demo Page", "Second", "b")]);
         assert_eq!(built[0].handle, "demo-page");
         assert_eq!(built[1].handle, "demo-page-2");
     }

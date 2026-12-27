@@ -1,10 +1,10 @@
-use crate::tui::text::{wrap_text, TextInput};
+use crate::tui::text::{TextInput, wrap_text};
 use crate::tui::ui::{ACCENT, ERR, FG, MUTED, OK, WARN};
+use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
-use ratatui::Frame;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AnalyzeOcrSubView {
@@ -154,7 +154,14 @@ pub fn render(f: &mut Frame, area: Rect, state: &AnalyzeOcrState, editing: bool,
     }
 }
 
-fn form_line(idx: usize, selected: usize, editing: bool, label: &str, val: &str, hint: &str) -> Line<'static> {
+fn form_line(
+    idx: usize,
+    selected: usize,
+    editing: bool,
+    label: &str,
+    val: &str,
+    hint: &str,
+) -> Line<'static> {
     let active = idx == selected;
     let marker = if active { "▸ " } else { "  " };
     let l_style = if active {
@@ -175,7 +182,13 @@ fn form_line(idx: usize, selected: usize, editing: bool, label: &str, val: &str,
     ])
 }
 
-fn render_analyze(f: &mut Frame, area: Rect, state: &AnalyzeOcrState, editing: bool, spinner: char) {
+fn render_analyze(
+    f: &mut Frame,
+    area: Rect,
+    state: &AnalyzeOcrState,
+    editing: bool,
+    spinner: char,
+) {
     let dir = if area.width < 100 {
         Direction::Vertical
     } else {
@@ -190,14 +203,61 @@ fn render_analyze(f: &mut Frame, area: Rect, state: &AnalyzeOcrState, editing: b
         })
         .split(area);
 
-    let model_disp = if state.a_model.is_empty() { "(default)" } else { state.a_model.value() };
+    let model_disp = if state.a_model.is_empty() {
+        "(default)"
+    } else {
+        state.a_model.value()
+    };
     let lines = vec![
-        form_line(0, state.a_field, editing, "Source", state.a_source.value(), "file path or URL"),
-        form_line(1, state.a_field, editing, "Lang (Space)", state.a_lang.value(), ""),
+        form_line(
+            0,
+            state.a_field,
+            editing,
+            "Source",
+            state.a_source.value(),
+            "file path or URL",
+        ),
+        form_line(
+            1,
+            state.a_field,
+            editing,
+            "Lang (Space)",
+            state.a_lang.value(),
+            "",
+        ),
         form_line(2, state.a_field, editing, "Model (m)", model_disp, ""),
-        form_line(3, state.a_field, editing, "Fast", if state.a_fast { "[x] :fast" } else { "[ ] thinking on" }, ""),
-        form_line(4, state.a_field, editing, "Show think", if state.a_show_thinking { "[x] shown" } else { "[ ] hidden" }, ""),
-        form_line(5, state.a_field, editing, "Host", state.a_host.value(), "(local default)"),
+        form_line(
+            3,
+            state.a_field,
+            editing,
+            "Fast",
+            if state.a_fast {
+                "[x] :fast"
+            } else {
+                "[ ] thinking on"
+            },
+            "",
+        ),
+        form_line(
+            4,
+            state.a_field,
+            editing,
+            "Show think",
+            if state.a_show_thinking {
+                "[x] shown"
+            } else {
+                "[ ] hidden"
+            },
+            "",
+        ),
+        form_line(
+            5,
+            state.a_field,
+            editing,
+            "Host",
+            state.a_host.value(),
+            "(local default)",
+        ),
         Line::from(vec![
             Span::styled(
                 if state.a_field == 6 { "▸ " } else { "  " },
@@ -248,7 +308,10 @@ fn render_analyze(f: &mut Frame, area: Rect, state: &AnalyzeOcrState, editing: b
         }
     }
     if state.a_show_thinking && !state.a_reasoning.is_empty() {
-        out_lines.push(Line::from(Span::styled("reasoning:", Style::default().fg(MUTED))));
+        out_lines.push(Line::from(Span::styled(
+            "reasoning:",
+            Style::default().fg(MUTED),
+        )));
         for l in wrap_text(&state.a_reasoning, wrap_w) {
             out_lines.push(Line::from(Span::styled(l, Style::default().fg(MUTED))));
         }
@@ -267,7 +330,10 @@ fn render_analyze(f: &mut Frame, area: Rect, state: &AnalyzeOcrState, editing: b
     if !state.a_summary.is_empty() {
         out_lines.push(Line::from(""));
         for l in state.a_summary.lines() {
-            out_lines.push(Line::from(Span::styled(l.to_string(), Style::default().fg(MUTED))));
+            out_lines.push(Line::from(Span::styled(
+                l.to_string(),
+                Style::default().fg(MUTED),
+            )));
         }
     }
     if let Some(ref p) = state.a_saved_path {
@@ -278,10 +344,7 @@ fn render_analyze(f: &mut Frame, area: Rect, state: &AnalyzeOcrState, editing: b
         )));
     }
 
-    f.render_widget(
-        Paragraph::new(out_lines).scroll((state.a_scroll, 0)),
-        inner,
-    );
+    f.render_widget(Paragraph::new(out_lines).scroll((state.a_scroll, 0)), inner);
 }
 
 fn render_ocr(f: &mut Frame, area: Rect, state: &AnalyzeOcrState, editing: bool, spinner: char) {
@@ -300,15 +363,54 @@ fn render_ocr(f: &mut Frame, area: Rect, state: &AnalyzeOcrState, editing: bool,
         .split(area);
 
     let mode = OCR_MODES[state.o_mode_idx % OCR_MODES.len()];
-    let model_disp = if state.o_model.is_empty() { "(auto)" } else { state.o_model.value() };
+    let model_disp = if state.o_model.is_empty() {
+        "(auto)"
+    } else {
+        state.o_model.value()
+    };
     let lines = vec![
-        form_line(0, state.o_field, editing, "Image", state.o_image.value(), "path to image"),
+        form_line(
+            0,
+            state.o_field,
+            editing,
+            "Image",
+            state.o_image.value(),
+            "path to image",
+        ),
         form_line(1, state.o_field, editing, "Mode (Space)", mode, ""),
-        form_line(2, state.o_field, editing, "Split", state.o_split.value(), "auto | none | 0.5"),
-        form_line(3, state.o_field, editing, "Crop", state.o_crop.value(), "X,Y,W,H (optional)"),
+        form_line(
+            2,
+            state.o_field,
+            editing,
+            "Split",
+            state.o_split.value(),
+            "auto | none | 0.5",
+        ),
+        form_line(
+            3,
+            state.o_field,
+            editing,
+            "Crop",
+            state.o_crop.value(),
+            "X,Y,W,H (optional)",
+        ),
         form_line(4, state.o_field, editing, "Model (m)", model_disp, ""),
-        form_line(5, state.o_field, editing, "Max tokens", state.o_max_tokens.value(), "4096"),
-        form_line(6, state.o_field, editing, "Output (-o)", state.o_out.value(), "optional .tex/.txt"),
+        form_line(
+            5,
+            state.o_field,
+            editing,
+            "Max tokens",
+            state.o_max_tokens.value(),
+            "4096",
+        ),
+        form_line(
+            6,
+            state.o_field,
+            editing,
+            "Output (-o)",
+            state.o_out.value(),
+            "optional .tex/.txt",
+        ),
         Line::from(vec![
             Span::styled(
                 if state.o_field == 7 { "▸ " } else { "  " },
@@ -389,8 +491,5 @@ fn render_ocr(f: &mut Frame, area: Rect, state: &AnalyzeOcrState, editing: bool,
         )));
     }
 
-    f.render_widget(
-        Paragraph::new(out_lines).scroll((state.o_scroll, 0)),
-        inner,
-    );
+    f.render_widget(Paragraph::new(out_lines).scroll((state.o_scroll, 0)), inner);
 }

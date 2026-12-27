@@ -1,6 +1,5 @@
 /// Display width helpers and UTF-8-safe text input editor.
-
-pub use crate::text::{char_width, str_width, truncate_display, wrap_text};
+pub use crate::text::{char_width, truncate_display, wrap_text};
 
 #[derive(Debug, Clone, Default)]
 pub struct TextInput {
@@ -165,6 +164,7 @@ impl TextInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use agent_chat_core::text::str_width;
 
     #[test]
     fn test_str_width_ascii_and_cjk() {
@@ -186,7 +186,10 @@ mod tests {
     fn test_wrap_text_ascii_and_cjk() {
         assert_eq!(wrap_text("one two three", 7), vec!["one two", "three"]);
         assert_eq!(wrap_text("日本語テスト", 6), vec!["日本語", "テスト"]);
-        assert_eq!(wrap_text("「日本語」、テスト。", 8), vec!["「日本語", "」、テス", "ト。"]);
+        assert_eq!(
+            wrap_text("「日本語」、テスト。", 8),
+            vec!["「日本語", "」、テス", "ト。"]
+        );
         assert_eq!(wrap_text("a\r\nb", 10), vec!["a", "b"]);
         assert_eq!(wrap_text("a\nb", 10), vec!["a", "b"]);
         assert_eq!(wrap_text("abcdefghij", 4), vec!["abcd", "efgh", "ij"]);

@@ -2,11 +2,11 @@ use crate::tui::app::{App, InputMode, Modal, Tab, ToastKind};
 use crate::tui::tabs;
 use crate::tui::text::truncate_display;
 use mcp_open_access::x402_lightning::Network;
+use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
-use ratatui::Frame;
 
 pub const ACCENT: Color = Color::Cyan;
 pub const MUTED: Color = Color::DarkGray;
@@ -33,12 +33,7 @@ pub fn draw(f: &mut Frame, app: &App) {
     render_top_bar(f, chunks[0], app);
 
     let spinner = app.spinner_char();
-    let installed_ids: Vec<String> = app
-        .models
-        .installed
-        .iter()
-        .map(|m| m.id.clone())
-        .collect();
+    let installed_ids: Vec<String> = app.models.installed.iter().map(|m| m.id.clone()).collect();
 
     match app.tab {
         Tab::Dashboard => tabs::dashboard::render(f, chunks[1], &app.dashboard, spinner),
@@ -62,7 +57,13 @@ pub fn draw(f: &mut Frame, app: &App) {
             tabs::bench_eval::render(f, chunks[1], &app.bench_eval, &installed_ids, spinner)
         }
         Tab::Settings => tabs::settings::render(f, chunks[1], &app.cfg, &app.settings),
-        Tab::Agent => tabs::agent::render(f, chunks[1], &app.agent, app.mode == InputMode::Editing, spinner),
+        Tab::Agent => tabs::agent::render(
+            f,
+            chunks[1],
+            &app.agent,
+            app.mode == InputMode::Editing,
+            spinner,
+        ),
     }
 
     render_bottom_bar(f, chunks[2], app);
@@ -109,7 +110,10 @@ fn render_top_bar(f: &mut Frame, area: Rect, app: &App) {
     let owned = app.has_owned_server();
     let pill = if running {
         let tag = if owned { "● up (TUI)" } else { "● up" };
-        Span::styled(format!(" {tag} "), Style::default().fg(OK).add_modifier(Modifier::BOLD))
+        Span::styled(
+            format!(" {tag} "),
+            Style::default().fg(OK).add_modifier(Modifier::BOLD),
+        )
     } else {
         Span::styled(" ○ down ", Style::default().fg(MUTED))
     };
@@ -151,7 +155,10 @@ fn render_bottom_bar(f: &mut Frame, area: Rect, app: &App) {
         let line = Line::from(vec![
             Span::styled(
                 format!(" {mode_label} "),
-                Style::default().fg(Color::Black).bg(mode_col).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(mode_col)
+                    .add_modifier(Modifier::BOLD),
             ),
             Span::raw(" "),
             Span::styled(
@@ -167,24 +174,44 @@ fn render_bottom_bar(f: &mut Frame, area: Rect, app: &App) {
         InputMode::Editing => "Esc: normal mode · Enter: confirm/send",
         InputMode::Modal => "Esc: close · Enter: confirm · j/k: move/scroll",
         InputMode::Normal => match app.tab {
-            Tab::Dashboard => "s:start S:start+upd x:stop I:install u:upd d:diag l:logs r:refresh ?:help q:quit",
-            Tab::Models => "h/l:view j/k:sel x:select c:copy C:compare d:default /:filter Enter:get ?:help q:quit",
-            Tab::Chat => "i/Enter:type r:retry n:new [/]:switch H:hist E:export R:details ↑/↓:scroll z:zoom o:open ?:help q:quit",
-            Tab::Logs => "w:watch e:errors h:show p:pause W:err-watch +/-:limit F:follow H:hist R:think ?:help q:quit",
-            Tab::AnalyzeOcr => "a:analyze o:ocr j/k:field Enter/i:edit Space:cycle m:model R:run Esc:cancel ?:help q:quit",
-            Tab::BenchEval => "b:bench e:eval m:model r:run s:suite J:judge f:fast N:no-run S:step Esc:stop ?:help q:quit",
+            Tab::Dashboard => {
+                "s:start S:start+upd x:stop I:install u:upd d:diag l:logs r:refresh ?:help q:quit"
+            }
+            Tab::Models => {
+                "h/l:view j/k:sel x:select c:copy C:compare d:default /:filter Enter:get ?:help q:quit"
+            }
+            Tab::Chat => {
+                "i/Enter:type r:retry n:new [/]:switch H:hist E:export R:details ↑/↓:scroll z:zoom o:open ?:help q:quit"
+            }
+            Tab::Logs => {
+                "w:watch e:errors h:show p:pause W:err-watch +/-:limit F:follow H:hist R:think ?:help q:quit"
+            }
+            Tab::AnalyzeOcr => {
+                "a:analyze o:ocr j/k:field Enter/i:edit Space:cycle m:model R:run Esc:cancel ?:help q:quit"
+            }
+            Tab::BenchEval => {
+                "b:bench e:eval m:model r:run s:suite J:judge f:fast N:no-run S:step Esc:stop ?:help q:quit"
+            }
             Tab::Settings => "b:browser v:reveal o:on f:off n:new r:regen-config ?:help q:quit",
-            Tab::Agent => "w:news/tools r:load e:args Enter:call p:pay Q:QR n:net s:sign ?:help q:quit",
+            Tab::Agent => {
+                "w:news/tools r:load e:args Enter:call p:pay Q:QR n:net s:sign ?:help q:quit"
+            }
         },
     };
 
     let line = Line::from(vec![
         Span::styled(
             format!(" {mode_label} "),
-            Style::default().fg(Color::Black).bg(mode_col).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(Color::Black)
+                .bg(mode_col)
+                .add_modifier(Modifier::BOLD),
         ),
         Span::styled(
-            format!(" {}", truncate_display(hint, area.width.saturating_sub(10) as usize)),
+            format!(
+                " {}",
+                truncate_display(hint, area.width.saturating_sub(10) as usize)
+            ),
             Style::default().fg(MUTED),
         ),
     ]);
@@ -209,33 +236,55 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
             let rect = centered_rect(area, 94, 98);
             f.render_widget(Clear, rect);
             let lines = vec![
-                Line::from(Span::styled("Global Navigation", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))),
+                Line::from(Span::styled(
+                    "Global Navigation",
+                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                )),
                 Line::from("  1-8          Jump directly to tab"),
                 Line::from("  Tab/S-Tab    Next / previous tab"),
                 Line::from("  ?            Toggle this help modal"),
                 Line::from("  q / Ctrl+C   Quit (confirms if server/job running)"),
                 Line::from("  Esc          Exit Editing mode / close modal / cancel task"),
                 Line::from(""),
-                Line::from(Span::styled("Tabs", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))),
-                Line::from("  1 Dashboard  s/S start (+update), x stop, I install, u update, d diag, l logs, r refresh"),
-                Line::from("  2 Models     h/l Installed/Catalog/Cleanup, d default, c ctx, v vision, / filter, 4 add-4b, m mv"),
-                Line::from("  3 Chat       i/Enter edit, m model, t :fast, R reasoning, Ctrl+L reset, /fast /think /reset /stats"),
-                Line::from("  4 Logs       w watch (p pause, Enter inspect), e errors (W watch, +/- limit), h show (F/H/R/g/G)"),
-                Line::from("  5 Analyze    a analyze, o ocr, j/k field, Enter edit, Space toggle/cycle, m model, R run"),
-                Line::from("  6 Bench/Eval b bench, e eval, s suite, J judge, f fast, N no-run, S step, v section, r run"),
-                Line::from("  7 Settings   v reveal key, o key on, f key off, n rotate key, r regen config"),
-                Line::from("  8 Agent      r load tools, u site, e arguments, Enter call, p pay, Q QR, i preimage, n network, J/K scroll"),
-                Line::from("               s sign (off / on / wrong on purpose), g make a key, P publish it to a GitHub gist, a its address"),
+                Line::from(Span::styled(
+                    "Tabs",
+                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                )),
+                Line::from(
+                    "  1 Dashboard  s/S start (+update), x stop, I install, u update, d diag, l logs, r refresh",
+                ),
+                Line::from(
+                    "  2 Models     h/l Installed/Catalog/Cleanup, d default, c ctx, v vision, / filter, 4 add-4b, m mv",
+                ),
+                Line::from(
+                    "  3 Chat       i/Enter edit, m model, t :fast, R reasoning, Ctrl+L reset, /fast /think /reset /stats",
+                ),
+                Line::from(
+                    "  4 Logs       w watch (p pause, Enter inspect), e errors (W watch, +/- limit), h show (F/H/R/g/G)",
+                ),
+                Line::from(
+                    "  5 Analyze    a analyze, o ocr, j/k field, Enter edit, Space toggle/cycle, m model, R run",
+                ),
+                Line::from(
+                    "  6 Bench/Eval b bench, e eval, s suite, J judge, f fast, N no-run, S step, v section, r run",
+                ),
+                Line::from(
+                    "  7 Settings   v reveal key, o key on, f key off, n rotate key, r regen config",
+                ),
+                Line::from(
+                    "  8 Agent      r load tools, u site, e arguments, Enter call, p pay, Q QR, i preimage, n network, J/K scroll",
+                ),
+                Line::from(
+                    "               s sign (off / on / wrong on purpose), g make a key, P publish it to a GitHub gist, a its address",
+                ),
             ];
             f.render_widget(
-                Paragraph::new(lines)
-                    .wrap(Wrap { trim: false })
-                    .block(
-                        Block::default()
-                            .title(" Help (Esc / ? to close) ")
-                            .borders(Borders::ALL)
-                            .border_style(Style::default().fg(ACCENT)),
-                    ),
+                Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+                    Block::default()
+                        .title(" Help (Esc / ? to close) ")
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(ACCENT)),
+                ),
                 rect,
             );
         }
@@ -245,9 +294,15 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
             let mut lines: Vec<Line> = plan.lines().map(|l| Line::from(l.to_string())).collect();
             lines.push(Line::from(""));
             lines.push(Line::from(vec![
-                Span::styled("[y]", Style::default().fg(WARN).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    "[y]",
+                    Style::default().fg(WARN).add_modifier(Modifier::BOLD),
+                ),
                 Span::raw(" Publish   "),
-                Span::styled("[n / Esc]", Style::default().fg(OK).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    "[n / Esc]",
+                    Style::default().fg(OK).add_modifier(Modifier::BOLD),
+                ),
                 Span::raw(" Not now"),
             ]));
             f.render_widget(
@@ -269,14 +324,24 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
                 .terms()
                 .into_iter()
                 .map(|(k, v)| {
-                    Line::from(vec![Span::styled(format!("{k:<10}"), Style::default().fg(MUTED)), Span::raw(v)])
+                    Line::from(vec![
+                        Span::styled(format!("{k:<10}"), Style::default().fg(MUTED)),
+                        Span::raw(v),
+                    ])
                 })
                 .collect();
             lines.push(Line::from(""));
             lines.push(Line::from(vec![
                 Span::styled("[y]", Style::default().fg(col).add_modifier(Modifier::BOLD)),
-                Span::raw(if real { " Pay real bitcoin   " } else { " Pay   " }),
-                Span::styled("[n / Esc]", Style::default().fg(OK).add_modifier(Modifier::BOLD)),
+                Span::raw(if real {
+                    " Pay real bitcoin   "
+                } else {
+                    " Pay   "
+                }),
+                Span::styled(
+                    "[n / Esc]",
+                    Style::default().fg(OK).add_modifier(Modifier::BOLD),
+                ),
                 Span::raw(" Don't pay"),
             ]));
             f.render_widget(
@@ -298,14 +363,23 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
             let rect = centered_rect(area, 64, 34);
             f.render_widget(Clear, rect);
             let mut prompt_spans = vec![
-                Span::styled("[y / Enter]", Style::default().fg(OK).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    "[y / Enter]",
+                    Style::default().fg(OK).add_modifier(Modifier::BOLD),
+                ),
                 Span::raw(" Yes   "),
             ];
             if let Some(alt) = alt_label {
-                prompt_spans.push(Span::styled("[a]", Style::default().fg(WARN).add_modifier(Modifier::BOLD)));
+                prompt_spans.push(Span::styled(
+                    "[a]",
+                    Style::default().fg(WARN).add_modifier(Modifier::BOLD),
+                ));
                 prompt_spans.push(Span::raw(format!(" {alt}   ")));
             }
-            prompt_spans.push(Span::styled("[n / Esc]", Style::default().fg(ERR).add_modifier(Modifier::BOLD)));
+            prompt_spans.push(Span::styled(
+                "[n / Esc]",
+                Style::default().fg(ERR).add_modifier(Modifier::BOLD),
+            ));
             prompt_spans.push(Span::raw(" Cancel"));
             let lines = vec![
                 Line::from(message.clone()),
@@ -313,14 +387,12 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
                 Line::from(prompt_spans),
             ];
             f.render_widget(
-                Paragraph::new(lines)
-                    .wrap(Wrap { trim: false })
-                    .block(
-                        Block::default()
-                            .title(format!(" {title} "))
-                            .borders(Borders::ALL)
-                            .border_style(Style::default().fg(WARN)),
-                    ),
+                Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+                    Block::default()
+                        .title(format!(" {title} "))
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(WARN)),
+                ),
                 rect,
             );
         }
@@ -346,7 +418,10 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
             ];
             if let Some(e) = error {
                 lines.push(Line::from(""));
-                lines.push(Line::from(Span::styled(e.clone(), Style::default().fg(ERR))));
+                lines.push(Line::from(Span::styled(
+                    e.clone(),
+                    Style::default().fg(ERR),
+                )));
             }
             lines.push(Line::from(""));
             lines.push(Line::from(Span::styled(
@@ -354,14 +429,12 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
                 Style::default().fg(MUTED),
             )));
             f.render_widget(
-                Paragraph::new(lines)
-                    .wrap(Wrap { trim: false })
-                    .block(
-                        Block::default()
-                            .title(" Edit Context Window ")
-                            .borders(Borders::ALL)
-                            .border_style(Style::default().fg(ACCENT)),
-                    ),
+                Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+                    Block::default()
+                        .title(" Edit Context Window ")
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(ACCENT)),
+                ),
                 rect,
             );
         }
@@ -392,7 +465,10 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
                             format!("{}{pre}", r.tag),
                             Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
                         ),
-                        Span::styled(format!("  ({} assets)", r.total_assets), Style::default().fg(MUTED)),
+                        Span::styled(
+                            format!("  ({} assets)", r.total_assets),
+                            Style::default().fg(MUTED),
+                        ),
                     ]));
                     for a in &r.linux_assets {
                         lines.push(Line::from(format!("    {a}")));
@@ -418,10 +494,7 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
         } => {
             let rect = centered_rect(area, 64, 60);
             f.render_widget(Clear, rect);
-            let items: Vec<ListItem> = options
-                .iter()
-                .map(|o| ListItem::new(o.clone()))
-                .collect();
+            let items: Vec<ListItem> = options.iter().map(|o| ListItem::new(o.clone())).collect();
             let list = List::new(items)
                 .block(
                     Block::default()
@@ -448,12 +521,7 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
             } else {
                 commands
                     .iter()
-                    .flat_map(|c| {
-                        vec![
-                            Line::from(c.clone()),
-                            Line::from(""),
-                        ]
-                    })
+                    .flat_map(|c| vec![Line::from(c.clone()), Line::from("")])
                     .collect()
             };
             f.render_widget(
@@ -502,14 +570,12 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
             let img_inner = img_block.inner(cols[0]);
             f.render_widget(img_block, cols[0]);
             if let Some(ref bytes) = card.image_bytes {
-                let zoomed = tabs::chat::render_image_halfblocks(
-                    bytes,
-                    img_inner.width,
-                    img_inner.height,
-                );
+                let zoomed =
+                    tabs::chat::render_image_halfblocks(bytes, img_inner.width, img_inner.height);
                 if zoomed.is_empty() {
                     f.render_widget(
-                        Paragraph::new(" (could not decode image)").style(Style::default().fg(MUTED)),
+                        Paragraph::new(" (could not decode image)")
+                            .style(Style::default().fg(MUTED)),
                         img_inner,
                     );
                 } else {
@@ -541,10 +607,15 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
                     Style::default().fg(FG),
                 )),
                 Line::from(""),
-                Line::from(Span::styled("Link (press o to open):", Style::default().fg(MUTED))),
+                Line::from(Span::styled(
+                    "Link (press o to open):",
+                    Style::default().fg(MUTED),
+                )),
                 Line::from(Span::styled(
                     card.url.clone(),
-                    Style::default().fg(ACCENT).add_modifier(Modifier::UNDERLINED),
+                    Style::default()
+                        .fg(ACCENT)
+                        .add_modifier(Modifier::UNDERLINED),
                 )),
                 Line::from(""),
                 Line::from(Span::styled("Description:", Style::default().fg(MUTED))),
@@ -605,7 +676,10 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
                 .split(inner);
 
             let query_line = Line::from(vec![
-                Span::styled("Query: ", Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    "Query: ",
+                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+                ),
                 Span::raw(input.value()),
                 Span::styled("▏", Style::default().fg(ACCENT)),
             ]);
@@ -632,7 +706,10 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
                         };
                         let line = Line::from(vec![
                             Span::styled(format!("#{} ", m.id), Style::default().fg(ACCENT)),
-                            Span::styled(format!("({}){} ", m.meta, tag_s), Style::default().fg(MUTED)),
+                            Span::styled(
+                                format!("({}){} ", m.meta, tag_s),
+                                Style::default().fg(MUTED),
+                            ),
                             Span::raw(&m.content),
                         ]);
                         ListItem::new(line)
@@ -667,7 +744,10 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
             ];
             if let Some(err) = error {
                 lines.push(Line::from(""));
-                lines.push(Line::from(Span::styled(err.clone(), Style::default().fg(ERR))));
+                lines.push(Line::from(Span::styled(
+                    err.clone(),
+                    Style::default().fg(ERR),
+                )));
             }
             f.render_widget(
                 Paragraph::new(lines).block(

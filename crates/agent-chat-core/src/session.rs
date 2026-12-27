@@ -3,8 +3,8 @@
 use crate::markdown::format_chat_markdown_lines;
 use crate::text::truncate_display;
 use chrono::{Local, NaiveDate, NaiveDateTime};
-use serde::{de::DeserializeOwned, Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde::{Deserialize, Serialize, de::DeserializeOwned};
+use serde_json::{Value, json};
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -207,7 +207,11 @@ pub fn list_saved_chat_sessions<M: DeserializeOwned + Default>(
     let mut by_stem: std::collections::BTreeMap<String, (Option<PathBuf>, Option<PathBuf>)> =
         std::collections::BTreeMap::new();
     for p in entries.flatten().map(|e| e.path()) {
-        let Some(stem) = p.file_stem().and_then(|s| s.to_str()).map(|s| s.to_string()) else {
+        let Some(stem) = p
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(|s| s.to_string())
+        else {
             continue;
         };
         match p.extension().and_then(|s| s.to_str()) {

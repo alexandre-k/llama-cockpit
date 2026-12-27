@@ -206,7 +206,9 @@ impl App {
         }));
     }
 
-    pub(super) fn current_hf_compare_candidate(&self) -> Option<crate::tui::tabs::models::CompareCandidate> {
+    pub(super) fn current_hf_compare_candidate(
+        &self,
+    ) -> Option<crate::tui::tabs::models::CompareCandidate> {
         use crate::tui::tabs::models::CompareCandidate;
         if self.models.hf_focus_files {
             let files = self.models.hf_files.as_ref()?;
@@ -218,7 +220,10 @@ impl App {
                 file_name: Some(base),
                 size_bytes: Some(f.size_bytes),
                 mmproj_bytes: files.best_mmproj.as_ref().map(|m| m.size_bytes),
-                url: format!("https://huggingface.co/{}/blob/main/{}", files.repo_id, f.path),
+                url: format!(
+                    "https://huggingface.co/{}/blob/main/{}",
+                    files.repo_id, f.path
+                ),
             });
         }
         let repo = self.models.hf_repos.get(self.models.hf_repo_sel)?;
@@ -237,16 +242,27 @@ impl App {
             self.toast("Nothing highlighted to select.", ToastKind::Info);
             return;
         };
-        if let Some(pos) = self.models.compare_list.iter().position(|c| c.key == cand.key) {
+        if let Some(pos) = self
+            .models
+            .compare_list
+            .iter()
+            .position(|c| c.key == cand.key)
+        {
             self.models.compare_list.remove(pos);
             self.toast(
-                format!("Removed from compare ({} selected)", self.models.compare_list.len()),
+                format!(
+                    "Removed from compare ({} selected)",
+                    self.models.compare_list.len()
+                ),
                 ToastKind::Info,
             );
         } else {
             self.models.compare_list.push(cand);
             self.toast(
-                format!("Selected for compare ({} selected)", self.models.compare_list.len()),
+                format!(
+                    "Selected for compare ({} selected)",
+                    self.models.compare_list.len()
+                ),
                 ToastKind::Ok,
             );
         }
@@ -296,7 +312,8 @@ impl App {
                         let mm_note = mm
                             .map(|m| format!(" (+ {} vision)", crate::orphans::fmt_gib(m)))
                             .unwrap_or_default();
-                        candidates.push(format!("{} / {} — {}{}", files.repo_id, base, sz, mm_note));
+                        candidates
+                            .push(format!("{} / {} — {}{}", files.repo_id, base, sz, mm_note));
                     }
                 }
             } else {
@@ -362,7 +379,11 @@ impl App {
         let repo_id = files.repo_id.clone();
         let gguf_path = gguf.path.clone();
         let mmproj_path = files.best_mmproj.as_ref().map(|m| m.path.clone());
-        let fname = gguf_path.rsplit('/').next().unwrap_or(&gguf_path).to_string();
+        let fname = gguf_path
+            .rsplit('/')
+            .next()
+            .unwrap_or(&gguf_path)
+            .to_string();
         self.models.job_running = true;
         self.models.job_status = format!("Downloading {fname}...");
         self.models.job_progress = None;
@@ -452,7 +473,10 @@ impl App {
                         if let Some(cat_name) = m.catalog_mmproj {
                             self.start_mmproj_download(cat_name.to_string());
                         } else {
-                            self.toast("No missing catalog vision part for this model.", ToastKind::Info);
+                            self.toast(
+                                "No missing catalog vision part for this model.",
+                                ToastKind::Info,
+                            );
                         }
                     }
                 }
@@ -608,11 +632,13 @@ impl App {
                         .as_ref()
                         .map(|c| c.rename_commands.clone())
                         .unwrap_or_default();
-                    self.open_modal(Modal::RenameCommands { commands: cmds, scroll: 0 });
+                    self.open_modal(Modal::RenameCommands {
+                        commands: cmds,
+                        scroll: 0,
+                    });
                 }
                 _ => {}
             },
         }
     }
-
 }

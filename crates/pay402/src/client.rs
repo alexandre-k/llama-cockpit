@@ -20,9 +20,7 @@ use mcp_open_access::protocols::x402::{HEADER_PAYMENT_RESPONSE, X402SettlementRe
 use rand::RngCore;
 use serde_json::{Value, json};
 
-use crate::wallets::{
-    CashuPaymentExecutor, LightningPaymentExecutor, X402SignerExecutor,
-};
+use crate::wallets::{CashuPaymentExecutor, LightningPaymentExecutor, X402SignerExecutor};
 
 /// Policy verdict for a single parsed 402 challenge.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -281,7 +279,9 @@ impl Pay402Session {
         for pref in &self.config.rail_preference {
             match pref {
                 RailPreference::Cashu if self.cashu.is_some() => tokens.push("cashu/charge".into()),
-                RailPreference::L402 if self.lightning.is_some() => tokens.push("l402/charge".into()),
+                RailPreference::L402 if self.lightning.is_some() => {
+                    tokens.push("l402/charge".into())
+                }
                 RailPreference::MppLightning if self.lightning.is_some() => {
                     tokens.push("lightning/charge".into())
                 }
@@ -365,7 +365,10 @@ impl Pay402Session {
             .http
             .post(url)
             .header(reqwest::header::CONTENT_TYPE, "application/json")
-            .header(reqwest::header::ACCEPT, "application/json, text/event-stream")
+            .header(
+                reqwest::header::ACCEPT,
+                "application/json, text/event-stream",
+            )
             .header("mcp-protocol-version", "2025-06-18")
             .body(init_body);
         if let Some(token) = bearer_token {
@@ -418,7 +421,10 @@ impl Pay402Session {
         }
         if is_json_rpc {
             req = req
-                .header(reqwest::header::ACCEPT, "application/json, text/event-stream")
+                .header(
+                    reqwest::header::ACCEPT,
+                    "application/json, text/event-stream",
+                )
                 .header("mcp-protocol-version", "2025-06-18");
             if let Some(sid) = self.mcp_sessions.get(url) {
                 req = req.header("mcp-session-id", sid);
@@ -621,7 +627,10 @@ impl Pay402Session {
             .is_some_and(|v| v.get("jsonrpc").is_some());
         if is_json_rpc {
             retry = retry
-                .header(reqwest::header::ACCEPT, "application/json, text/event-stream")
+                .header(
+                    reqwest::header::ACCEPT,
+                    "application/json, text/event-stream",
+                )
                 .header("mcp-protocol-version", "2025-06-18");
             if let Some(sid) = self.mcp_sessions.get(&snapshot.url) {
                 retry = retry.header("mcp-session-id", sid);
@@ -646,10 +655,9 @@ impl Pay402Session {
 
         let reference = match &receipt {
             ParsedReceipt::X402(r) => Some(r.transaction.clone()),
-            ParsedReceipt::MppReceipt(v) => v
-                .get("reference")
-                .and_then(Value::as_str)
-                .map(String::from),
+            ParsedReceipt::MppReceipt(v) => {
+                v.get("reference").and_then(Value::as_str).map(String::from)
+            }
             _ => None,
         };
 
@@ -683,7 +691,8 @@ fn build_client_and_executors(
     cashu: &Option<Arc<dyn CashuWallet>>,
     x402_signer: &Option<Arc<dyn X402Signer>>,
 ) -> (PaymentClient, Vec<Arc<dyn PaymentExecutor>>) {
-    let mut client = PaymentClient::new(config.to_spending_policy(), config.rail_preference.clone());
+    let mut client =
+        PaymentClient::new(config.to_spending_policy(), config.rail_preference.clone());
     let mut executors: Vec<Arc<dyn PaymentExecutor>> = Vec::new();
 
     if let Some(ln) = lightning {
@@ -722,7 +731,11 @@ pub fn extract_bolt11(ch: &ParsedChallenge) -> Option<String> {
             .and_then(|e| e.get("invoice"))
             .and_then(Value::as_str)
             .map(String::from),
-        ProtocolId::L402 => ch.raw.get("invoice").and_then(Value::as_str).map(String::from),
+        ProtocolId::L402 => ch
+            .raw
+            .get("invoice")
+            .and_then(Value::as_str)
+            .map(String::from),
         ProtocolId::Mpp if ch.rail == "lightning" => ch
             .raw
             .get("request_decoded")
@@ -769,7 +782,10 @@ pub fn parse_receipt_or_error(status: u16, headers: &HeaderMap, body: &[u8]) -> 
     }
 
     if let Some(val) = headers.get(HEADER_PAYMENT_RECEIPT) {
-        if let Ok(bytes) = B64_URL.decode(val.trim()).or_else(|_| B64_STD.decode(val.trim())) {
+        if let Ok(bytes) = B64_URL
+            .decode(val.trim())
+            .or_else(|_| B64_STD.decode(val.trim()))
+        {
             if let Ok(v) = serde_json::from_slice::<Value>(&bytes) {
                 return ParsedReceipt::MppReceipt(v);
             }

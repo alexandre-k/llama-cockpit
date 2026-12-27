@@ -1,9 +1,9 @@
 use crate::config::AppConfig;
 use crate::explain::format_failure;
 use futures_util::StreamExt;
-use reqwest::header::{HeaderMap, HeaderValue, AUTHORIZATION, CONTENT_TYPE};
 use reqwest::Client;
-use serde_json::{json, Value};
+use reqwest::header::{AUTHORIZATION, CONTENT_TYPE, HeaderMap, HeaderValue};
+use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::io::{self, IsTerminal, Write};
 use std::sync::{Arc, Mutex};
@@ -44,12 +44,8 @@ impl ApiClient {
             .filter(|s| !s.is_empty())
             .map(|s| s.to_string())
             .unwrap_or_else(|| cfg.local_host());
-        let http = Client::builder()
-            .build()
-            .unwrap_or_else(|_| Client::new());
-        let http_no_timeout = Client::builder()
-            .build()
-            .unwrap_or_else(|_| Client::new());
+        let http = Client::builder().build().unwrap_or_else(|_| Client::new());
+        let http_no_timeout = Client::builder().build().unwrap_or_else(|_| Client::new());
         Self {
             cfg: cfg.clone(),
             host,
@@ -97,17 +93,31 @@ impl ApiClient {
             .send()
             .await
             .map_err(|e| ApiError::Connection(e.to_string()))?;
-        let text = resp.text().await.map_err(|e| ApiError::Connection(e.to_string()))?;
+        let text = resp
+            .text()
+            .await
+            .map_err(|e| ApiError::Connection(e.to_string()))?;
         serde_json::from_str::<Value>(&text).map_err(|e| ApiError::InvalidJson(e.to_string()))
     }
 
     pub async fn model_info(&self, model: &str) -> ModelInfo {
         let base = model.split(':').next().unwrap_or(model);
-        let Some(d) = self.get_json(&format!("/upstream/{base}/v1/models"), Duration::from_secs(5)).await else {
+        let Some(d) = self
+            .get_json(
+                &format!("/upstream/{base}/v1/models"),
+                Duration::from_secs(5),
+            )
+            .await
+        else {
             return ModelInfo::default();
         };
-        let meta = d.get("data").and_then(|v| v.get(0)).and_then(|v| v.get("meta"));
-        let Some(m) = meta else { return ModelInfo::default() };
+        let meta = d
+            .get("data")
+            .and_then(|v| v.get(0))
+            .and_then(|v| v.get("meta"));
+        let Some(m) = meta else {
+            return ModelInfo::default();
+        };
         ModelInfo {
             n_ctx: m.get("n_ctx").and_then(|v| v.as_u64()),
             n_ctx_train: m.get("n_ctx_train").and_then(|v| v.as_u64()),
@@ -130,13 +140,22 @@ impl ApiClient {
             }
         }
         let mut busy = false;
-        if loaded.get(base).and_then(|v| v.get("state")).and_then(|v| v.as_str()) == Some("ready") {
+        if loaded
+            .get(base)
+            .and_then(|v| v.get("state"))
+            .and_then(|v| v.as_str())
+            == Some("ready")
+        {
             if let Some(Value::Array(slots)) = self
                 .get_json(&format!("/upstream/{base}/slots"), Duration::from_secs(2))
                 .await
             {
                 busy = !slots.is_empty()
-                    && slots.iter().all(|s| s.get("is_processing").and_then(|v| v.as_bool()).unwrap_or(false));
+                    && slots.iter().all(|s| {
+                        s.get("is_processing")
+                            .and_then(|v| v.as_bool())
+                            .unwrap_or(false)
+                    });
             }
         }
         ServerSnapshot { loaded, busy }
@@ -156,13 +175,19 @@ impl ApiClient {
             }
         }
         let mine = running.get(base);
-        let state = mine.and_then(|m| m.get("state")).and_then(|v| v.as_str()).unwrap_or("");
+        let state = mine
+            .and_then(|m| m.get("state"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("");
         let others: Vec<&String> = before
             .loaded
             .iter()
             .filter(|(k, v)| {
                 k.as_str() != base
-                    && matches!(v.get("state").and_then(|s| s.as_str()), Some("ready") | Some("starting"))
+                    && matches!(
+                        v.get("state").and_then(|s| s.as_str()),
+                        Some("ready") | Some("starting")
+                    )
             })
             .map(|(k, _)| k)
             .collect();
@@ -171,21 +196,32 @@ impl ApiClient {
                 return format!("{base} is being unloaded; it will be loaded again");
             }
             if !others.is_empty() {
-                let joined = others.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", ");
+                let joined = others
+                    .iter()
+                    .map(|s| s.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 return format!(
                     "switching models: {joined} was loaded and only one fits, so it is unloaded and {base} loaded instead"
                 );
             }
             let ttl = mine
                 .and_then(|m| m.get("ttl").and_then(|v| v.as_u64()))
-                .or_else(|| before.loaded.get(base).and_then(|m| m.get("ttl").and_then(|v| v.as_u64())))
+                .or_else(|| {
+                    before
+                        .loaded
+                        .get(base)
+                        .and_then(|m| m.get("ttl").and_then(|v| v.as_u64()))
+                })
                 .unwrap_or(900);
             return format!(
                 "loading {base} into memory (not loaded: first use since 'llm start', or unloaded after {ttl}s idle)"
             );
         }
         if before.busy {
-            return format!("{base} is busy with another request; yours waits its turn (see who: llm watch)");
+            return format!(
+                "{base} is busy with another request; yours waits its turn (see who: llm watch)"
+            );
         }
         format!("{base} is loaded; reading your message")
     }
@@ -201,7 +237,11 @@ impl ApiClient {
             obj.insert("return_progress".into(), json!(true));
             obj.insert("stream_options".into(), json!({"include_usage": true}));
         }
-        let model = body.get("model").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let model = body
+            .get("model")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         let t0 = Instant::now();
         let before = self.server_snapshot(&model).await;
 
@@ -271,7 +311,9 @@ impl ApiClient {
                             return Some(s.to_string());
                         }
                     }
-                    j.get("message").and_then(|m| m.as_str()).map(|s| s.to_string())
+                    j.get("message")
+                        .and_then(|m| m.as_str())
+                        .map(|s| s.to_string())
                 })
                 .unwrap_or_else(|| raw.chars().take(1000).collect());
             return Err(ApiError::Server(format_failure(
@@ -333,8 +375,14 @@ impl ApiClient {
                     if !t.is_null() {
                         tm = t.clone();
                         on_event(StreamEvent::Timings {
-                            predicted_n: tm.get("predicted_n").and_then(|v| v.as_u64()).unwrap_or(0),
-                            predicted_per_second: tm.get("predicted_per_second").and_then(|v| v.as_f64()).unwrap_or(0.0),
+                            predicted_n: tm
+                                .get("predicted_n")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(0),
+                            predicted_per_second: tm
+                                .get("predicted_per_second")
+                                .and_then(|v| v.as_f64())
+                                .unwrap_or(0.0),
                             cache_n: tm.get("cache_n").and_then(|v| v.as_u64()).unwrap_or(0),
                             prompt_n: tm.get("prompt_n").and_then(|v| v.as_u64()).unwrap_or(0),
                             n_ctx: info.n_ctx,
@@ -346,7 +394,11 @@ impl ApiClient {
                     if tot > 0 {
                         let done = pp.get("processed").and_then(|v| v.as_u64()).unwrap_or(0);
                         let cache = pp.get("cache").and_then(|v| v.as_u64()).unwrap_or(0);
-                        let time_ms = pp.get("time_ms").and_then(|v| v.as_f64()).unwrap_or(1.0).max(1.0);
+                        let time_ms = pp
+                            .get("time_ms")
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(1.0)
+                            .max(1.0);
                         let rate = (done.saturating_sub(cache)) as f64 / time_ms * 1000.0;
                         on_event(StreamEvent::PromptProgress {
                             processed: done,
@@ -363,15 +415,26 @@ impl ApiClient {
                 else {
                     continue;
                 };
-                if let Some(rc) = d.get("reasoning_content").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                if let Some(rc) = d
+                    .get("reasoning_content")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
                     think_chunks += 1;
                     reasoning.push_str(rc);
                     on_event(StreamEvent::ReasoningDelta(rc.to_string()));
                 }
-                if let Some(ct) = d.get("content").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                if let Some(ct) = d
+                    .get("content")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
                     if answer.is_empty() {
                         think_tokens = if think_chunks > 0 {
-                            let pred = tm.get("predicted_n").and_then(|v| v.as_u64()).unwrap_or(think_chunks + 1);
+                            let pred = tm
+                                .get("predicted_n")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(think_chunks + 1);
                             Some(pred.saturating_sub(1))
                         } else {
                             Some(0)
@@ -390,7 +453,9 @@ impl ApiClient {
 
         let final_think = think_tokens.unwrap_or_else(|| {
             if think_chunks > 0 {
-                tm.get("predicted_n").and_then(|v| v.as_u64()).unwrap_or(think_chunks)
+                tm.get("predicted_n")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(think_chunks)
             } else {
                 0
             }
@@ -422,7 +487,11 @@ impl ApiClient {
             obj.insert("return_progress".into(), json!(true));
             obj.insert("stream_options".into(), json!({"include_usage": true}));
         }
-        let model = body.get("model").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let model = body
+            .get("model")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         let st = Arc::new(StatusLine::new());
         let t0 = Instant::now();
         let before = self.server_snapshot(&model).await;
@@ -486,7 +555,9 @@ impl ApiClient {
                             return Some(s.to_string());
                         }
                     }
-                    j.get("message").and_then(|m| m.as_str()).map(|s| s.to_string())
+                    j.get("message")
+                        .and_then(|m| m.as_str())
+                        .map(|s| s.to_string())
                 })
                 .unwrap_or_else(|| raw.chars().take(1000).collect());
             return Err(ApiError::Server(format_failure(
@@ -553,10 +624,18 @@ impl ApiClient {
                     if tot > 0 {
                         let done = pp.get("processed").and_then(|v| v.as_u64()).unwrap_or(0);
                         let cache = pp.get("cache").and_then(|v| v.as_u64()).unwrap_or(0);
-                        let time_ms = pp.get("time_ms").and_then(|v| v.as_f64()).unwrap_or(1.0).max(1.0);
+                        let time_ms = pp
+                            .get("time_ms")
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(1.0)
+                            .max(1.0);
                         let rate = (done.saturating_sub(cache)) as f64 / time_ms * 1000.0;
                         let pct = (done as f64 / tot as f64) * 100.0;
-                        let mut msg = format!("reading the text: {} / {} tokens ({pct:.0}%)", fmt_num(done), fmt_num(tot));
+                        let mut msg = format!(
+                            "reading the text: {} / {} tokens ({pct:.0}%)",
+                            fmt_num(done),
+                            fmt_num(tot)
+                        );
                         if done > cache {
                             msg.push_str(&format!(" · {} tok/s", fmt_num(rate.round() as u64)));
                         }
@@ -573,7 +652,11 @@ impl ApiClient {
                 else {
                     continue;
                 };
-                if let Some(rc) = d.get("reasoning_content").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                if let Some(rc) = d
+                    .get("reasoning_content")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
                     think_chunks += 1;
                     if show_thinking {
                         if tty_err {
@@ -583,17 +666,33 @@ impl ApiClient {
                         }
                         let _ = stderr.flush();
                     } else {
-                        let pred = tm.get("predicted_n").and_then(|v| v.as_u64()).unwrap_or(think_chunks);
-                        let pps = tm.get("predicted_per_second").and_then(|v| v.as_f64()).unwrap_or(0.0);
+                        let pred = tm
+                            .get("predicted_n")
+                            .and_then(|v| v.as_u64())
+                            .unwrap_or(think_chunks);
+                        let pps = tm
+                            .get("predicted_per_second")
+                            .and_then(|v| v.as_f64())
+                            .unwrap_or(0.0);
                         let ctx_s = ctx_text(&tm, &info);
-                        st.show(&format!("thinking · {} tokens · {pps:.1} tok/s · {ctx_s}", fmt_num(pred)));
+                        st.show(&format!(
+                            "thinking · {} tokens · {pps:.1} tok/s · {ctx_s}",
+                            fmt_num(pred)
+                        ));
                     }
                 }
-                if let Some(ct) = d.get("content").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                if let Some(ct) = d
+                    .get("content")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
                     if answer.is_empty() {
                         st.clear();
                         think_tokens = if think_chunks > 0 {
-                            let pred = tm.get("predicted_n").and_then(|v| v.as_u64()).unwrap_or(think_chunks + 1);
+                            let pred = tm
+                                .get("predicted_n")
+                                .and_then(|v| v.as_u64())
+                                .unwrap_or(think_chunks + 1);
                             Some(pred.saturating_sub(1))
                         } else {
                             Some(0)
@@ -620,7 +719,9 @@ impl ApiClient {
 
         let final_think = think_tokens.unwrap_or_else(|| {
             if think_chunks > 0 {
-                tm.get("predicted_n").and_then(|v| v.as_u64()).unwrap_or(think_chunks)
+                tm.get("predicted_n")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(think_chunks)
             } else {
                 0
             }
@@ -650,7 +751,9 @@ pub enum ApiError {
 impl std::fmt::Display for ApiError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            ApiError::Connection(s) | ApiError::Server(s) | ApiError::InvalidJson(s) => write!(f, "{s}"),
+            ApiError::Connection(s) | ApiError::Server(s) | ApiError::InvalidJson(s) => {
+                write!(f, "{s}")
+            }
         }
     }
 }
@@ -754,7 +857,12 @@ fn ctx_text(tm: &Value, info: &ModelInfo) -> String {
         + tm.get("predicted_n").and_then(|v| v.as_u64()).unwrap_or(0);
     match (info.n_ctx, used) {
         (Some(tot), u) if tot > 0 && u > 0 => {
-            format!("context {} / {} ({:.0}%)", fmt_num(u), fmt_num(tot), (u as f64 / tot as f64) * 100.0)
+            format!(
+                "context {} / {} ({:.0}%)",
+                fmt_num(u),
+                fmt_num(tot),
+                (u as f64 / tot as f64) * 100.0
+            )
         }
         (_, u) if u > 0 => format!("context {} tokens", fmt_num(u)),
         _ => String::new(),
@@ -770,7 +878,11 @@ pub fn format_summary(stats: &RunStats, compact: bool) -> String {
 }
 
 fn format_summary_inner(stats: &RunStats, compact: bool, tty: bool) -> String {
-    let (dim, yel, off) = if tty { ("\x1b[2m", "\x1b[33m", "\x1b[0m") } else { ("", "", "") };
+    let (dim, yel, off) = if tty {
+        ("\x1b[2m", "\x1b[33m", "\x1b[0m")
+    } else {
+        ("", "", "")
+    };
     let tm = &stats.timings;
     let cache_n = tm.get("cache_n").and_then(|v| v.as_u64()).unwrap_or(0);
     let prompt_n = tm.get("prompt_n").and_then(|v| v.as_u64()).unwrap_or(0);
@@ -787,13 +899,26 @@ fn format_summary_inner(stats: &RunStats, compact: bool, tty: bool) -> String {
         }
         _ => String::new(),
     };
-    let pps = tm.get("predicted_per_second").and_then(|v| v.as_f64()).unwrap_or(0.0);
-    let rps = tm.get("prompt_per_second").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let pps = tm
+        .get("predicted_per_second")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
+    let rps = tm
+        .get("prompt_per_second")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
     let p_ms = tm.get("prompt_ms").and_then(|v| v.as_f64()).unwrap_or(0.0);
-    let g_ms = tm.get("predicted_ms").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let g_ms = tm
+        .get("predicted_ms")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
 
     if compact {
-        let th_part = if think > 0 { format!(" ({} thinking)", fmt_num(think)) } else { String::new() };
+        let th_part = if think > 0 {
+            format!(" ({} thinking)", fmt_num(think))
+        } else {
+            String::new()
+        };
         let ctx_part = match (tot, left) {
             (Some(t), Some(l)) if t > 0 => format!(
                 " · context {}/{} ({:.0}%, {} left)",
@@ -804,28 +929,59 @@ fn format_summary_inner(stats: &RunStats, compact: bool, tty: bool) -> String {
             ),
             _ => format!(" · context {}/?", fmt_num(used)),
         };
-        return format!("{dim}  [{} tok @ {pps:.1} tok/s{th_part}{ctx_part}]{off}{warn}", fmt_num(generated));
+        return format!(
+            "{dim}  [{} tok @ {pps:.1} tok/s{th_part}{ctx_part}]{off}{warn}",
+            fmt_num(generated)
+        );
     }
 
     let model_val = match (stats.info.n_params, stats.info.size) {
-        (Some(np), Some(sz)) => format!("{}  ({:.1}B parameters, {:.1} GB)", stats.model, np as f64 / 1e9, sz as f64 / 1e9),
+        (Some(np), Some(sz)) => format!(
+            "{}  ({:.1}B parameters, {:.1} GB)",
+            stats.model,
+            np as f64 / 1e9,
+            sz as f64 / 1e9
+        ),
         _ => stats.model.clone(),
     };
     let time_val = if stats.t_load > 2.0 {
-        format!("{:.0}s total, {:.0}s before the first output (model load + queue)", stats.t_total, stats.t_load)
+        format!(
+            "{:.0}s total, {:.0}s before the first output (model load + queue)",
+            stats.t_total, stats.t_load
+        )
     } else {
         format!("{:.0}s total", stats.t_total)
     };
     let read_val = format!(
         "{} tokens{}{}",
         fmt_num(prompt),
-        if cache_n > 0 { format!(" ({} reused)", fmt_num(cache_n)) } else { String::new() },
-        if prompt_n > 0 { format!(" at {} tok/s, {:.1}s", fmt_num(rps.round() as u64), p_ms / 1000.0) } else { String::new() }
+        if cache_n > 0 {
+            format!(" ({} reused)", fmt_num(cache_n))
+        } else {
+            String::new()
+        },
+        if prompt_n > 0 {
+            format!(
+                " at {} tok/s, {:.1}s",
+                fmt_num(rps.round() as u64),
+                p_ms / 1000.0
+            )
+        } else {
+            String::new()
+        }
     );
     let write_val = format!(
         "{} tokens{} at {pps:.1} tok/s, {:.0}s",
         fmt_num(generated),
-        if think > 0 { format!(" ({} thinking + {} answer)", fmt_num(think), fmt_num(generated.saturating_sub(think))) } else { String::new() },
+        if think > 0 {
+            format!(
+                " ({} thinking + {} answer)",
+                fmt_num(think),
+                fmt_num(generated.saturating_sub(think))
+            )
+        } else {
+            String::new()
+        },
         g_ms / 1000.0
     );
     let ctx_val = match (tot, left) {
@@ -835,12 +991,14 @@ fn format_summary_inner(stats: &RunStats, compact: bool, tty: bool) -> String {
             fmt_num(t),
             (used as f64 / t as f64) * 100.0,
             fmt_num(l),
-            mx.map(|m| format!("; this model supports up to {}", fmt_num(m))).unwrap_or_default()
+            mx.map(|m| format!("; this model supports up to {}", fmt_num(m)))
+                .unwrap_or_default()
         ),
         _ => format!(
             "{} tokens used{}",
             fmt_num(used),
-            mx.map(|m| format!("; this model supports up to {}", fmt_num(m))).unwrap_or_default()
+            mx.map(|m| format!("; this model supports up to {}", fmt_num(m)))
+                .unwrap_or_default()
         ),
     };
 

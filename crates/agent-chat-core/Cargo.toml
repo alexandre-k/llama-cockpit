@@ -3,8 +3,10 @@ name = "agent-chat-core"
 version = "0.1.0"
 edition = "2024"
 description = "UI-independent chat assistant core: @agent mention parsing & autocomplete, session persistence, and Markdown export/import"
-license = "Apache-2.0"
-repository = "https://github.com/alexandre-k/llama-cockpit"
+license.workspace = true
+repository.workspace = true
+homepage = "https://github.com/alexandre-k/llama-cockpit/tree/main/crates/agent-chat-core"
+readme = "README.md"
 keywords = ["chat", "agent", "mentions", "markdown", "llm"]
 categories = ["text-processing"]
 

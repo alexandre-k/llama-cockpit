@@ -1,25 +1,23 @@
-use crate::api::{fmt_num, RunStats};
+use crate::api::{RunStats, fmt_num};
 pub use crate::chat_session::{
-    append_chat_history_markdown, extract_mercari_cards_from_history,
-    list_saved_chat_sessions, load_latest_chat_session,
-    save_chat_session_snapshot, ChatMessage, ChatRole, MercariChatMeta, SavedChatSession,
-};
-use agent_chat_core::{
-    filter_mention_candidates, find_active_mention_query, MentionTarget,
+    ChatMessage, ChatRole, MercariChatMeta, SavedChatSession, append_chat_history_markdown,
+    extract_mercari_cards_from_history, list_saved_chat_sessions, load_latest_chat_session,
+    save_chat_session_snapshot,
 };
 use crate::mercari::MercariProductCard;
-use crate::tui::text::{truncate_display, wrap_text, TextInput};
+use crate::tui::text::{TextInput, truncate_display, wrap_text};
 use crate::tui::ui::{ACCENT, ERR, FG, MUTED, OK, WARN};
 use crate::video_maker::AvatarMode;
+use agent_chat_core::{MentionTarget, filter_mention_candidates, find_active_mention_query};
 use chrono::Local;
-use image::imageops::FilterType;
 use image::GenericImageView;
+use image::imageops::FilterType;
+use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Paragraph};
-use ratatui::Frame;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
@@ -57,7 +55,9 @@ pub fn render_image_halfblocks(bytes: &[u8], max_cols: u16, max_rows: u16) -> Ve
     if target_h % 2 != 0 {
         target_h += 1;
     }
-    let resized = img.resize_exact(target_w, target_h, FilterType::Lanczos3).to_rgb8();
+    let resized = img
+        .resize_exact(target_w, target_h, FilterType::Lanczos3)
+        .to_rgb8();
 
     let mut lines = Vec::with_capacity((target_h / 2) as usize);
     for y in (0..target_h).step_by(2) {
@@ -92,20 +92,10 @@ pub fn save_chat_session(llm_home: &Path, state: &ChatState) {
         api_messages: state.api_messages.clone(),
         updated_at: Local::now().format("%Y-%m-%d %H:%M").to_string(),
         extra: MercariChatMeta {
-            mercari_cards: state
-                .mercari_cards
-                .iter()
-                .map(|p| p.card.clone())
-                .collect(),
+            mercari_cards: state.mercari_cards.iter().map(|p| p.card.clone()).collect(),
         },
     };
     save_chat_session_snapshot(llm_home, &snap);
-}
-
-/// Render the full conversation (including reasoning details, notices, and Mercari cards) as Markdown.
-pub fn render_chat_markdown(state: &ChatState) -> String {
-    let cards: Vec<MercariProductCard> = state.mercari_cards.iter().map(|p| p.card.clone()).collect();
-    crate::chat_session::render_chat_markdown_from_messages(&state.model, &state.history, &cards)
 }
 
 /// Export the current chat conversation to a Markdown file in `~/llm/chats/` (or a custom path).
@@ -114,7 +104,8 @@ pub fn export_chat_markdown(
     state: &ChatState,
     custom_path: Option<&str>,
 ) -> anyhow::Result<PathBuf> {
-    let cards: Vec<MercariProductCard> = state.mercari_cards.iter().map(|p| p.card.clone()).collect();
+    let cards: Vec<MercariProductCard> =
+        state.mercari_cards.iter().map(|p| p.card.clone()).collect();
     crate::chat_session::export_chat_markdown_messages(
         llm_home,
         &state.model,
@@ -150,7 +141,8 @@ pub fn extract_urls_from_line(line: &str) -> Vec<(u16, u16, String)> {
             .find(|c: char| c.is_whitespace() || matches!(c, '<' | '>' | '"' | '\''))
             .unwrap_or(tail.len());
         let raw_url = &tail[..raw_len];
-        let clean = raw_url.trim_end_matches(|c: char| matches!(c, ')' | ']' | ',' | '.' | ';' | ':'));
+        let clean =
+            raw_url.trim_end_matches(|c: char| matches!(c, ')' | ']' | ',' | '.' | ';' | ':'));
         if !clean.is_empty() {
             let col_start = line[..start]
                 .chars()
@@ -282,7 +274,8 @@ impl ChatState {
             role: ChatRole::User,
             content: text.clone(),
         });
-        self.api_messages.push(json!({"role": "user", "content": text}));
+        self.api_messages
+            .push(json!({"role": "user", "content": text}));
     }
 
     pub fn reset(&mut self) {
@@ -309,11 +302,7 @@ impl ChatState {
 
 pub fn chat_mention_targets() -> Vec<MentionTarget> {
     vec![
-        MentionTarget::new(
-            "doctor",
-            "Doctor",
-            "Ask Ayurveda & Chinese medicine models",
-        ),
+        MentionTarget::new("doctor", "Doctor", "Ask Ayurveda & Chinese medicine models"),
         MentionTarget::new(
             "mercari",
             "Mercari",
@@ -396,10 +385,7 @@ pub fn render(f: &mut Frame, area: Rect, state: &ChatState, editing: bool, spinn
         idx += 1;
     }
     if !ac.is_empty() {
-        let mut spans = vec![Span::styled(
-            " Tab complete: ",
-            Style::default().fg(MUTED),
-        )];
+        let mut spans = vec![Span::styled(" Tab complete: ", Style::default().fg(MUTED))];
         for (i, (cmd, desc)) in ac.iter().enumerate() {
             if i > 0 {
                 spans.push(Span::styled("  ·  ", Style::default().fg(MUTED)));
@@ -433,7 +419,10 @@ fn render_mercari_overview(f: &mut Frame, area: Rect, state: &ChatState) {
         sel_url
     );
     let block = Block::default()
-        .title(truncate_display(&title, area.width.saturating_sub(2) as usize))
+        .title(truncate_display(
+            &title,
+            area.width.saturating_sub(2) as usize,
+        ))
         .borders(Borders::ALL)
         .border_style(Style::default().fg(ACCENT));
     let inner = block.inner(area);
@@ -498,7 +487,9 @@ fn render_mercari_overview(f: &mut Frame, area: Rect, state: &ChatState) {
             )),
             Line::from(Span::styled(
                 item.card.url.clone(),
-                Style::default().fg(ACCENT).add_modifier(Modifier::UNDERLINED),
+                Style::default()
+                    .fg(ACCENT)
+                    .add_modifier(Modifier::UNDERLINED),
             )),
         ];
         f.render_widget(Paragraph::new(info_lines), split[1]);
@@ -545,7 +536,11 @@ fn render_controls_bar(f: &mut Frame, area: Rect, state: &ChatState, spinner: ch
         };
         top_spans.push(Span::styled("  ·  ", Style::default().fg(MUTED)));
         top_spans.push(Span::styled(
-            format!("avatar:{} ({})", state.avatar_mode.label(), state.avatar_lang),
+            format!(
+                "avatar:{} ({})",
+                state.avatar_mode.label(),
+                state.avatar_lang
+            ),
             Style::default().fg(mode_color).add_modifier(Modifier::BOLD),
         ));
         if state.avatar_record {
@@ -559,7 +554,10 @@ fn render_controls_bar(f: &mut Frame, area: Rect, state: &ChatState, spinner: ch
 
     let stats_line = if state.streaming {
         let mut s = format!(" {spinner} ");
-        if !state.stream_status.is_empty() && state.live_answer.is_empty() && state.live_reasoning.is_empty() {
+        if !state.stream_status.is_empty()
+            && state.live_answer.is_empty()
+            && state.live_reasoning.is_empty()
+        {
             s.push_str(&state.stream_status);
         } else {
             s.push_str(&format!(
@@ -580,7 +578,10 @@ fn render_controls_bar(f: &mut Frame, area: Rect, state: &ChatState, spinner: ch
     } else if let Some(ref st) = state.last_stats {
         let tm = &st.timings;
         let generated = tm.get("predicted_n").and_then(|v| v.as_u64()).unwrap_or(0);
-        let pps = tm.get("predicted_per_second").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let pps = tm
+            .get("predicted_per_second")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
         let used = tm.get("cache_n").and_then(|v| v.as_u64()).unwrap_or(0)
             + tm.get("prompt_n").and_then(|v| v.as_u64()).unwrap_or(0)
             + generated;
@@ -676,7 +677,9 @@ fn render_transcript(f: &mut Frame, area: Rect, state: &ChatState) {
                     if raw_l.contains("http://") || raw_l.contains("https://") {
                         lines.push(Line::from(Span::styled(
                             format!("  {raw_l}"),
-                            Style::default().fg(ACCENT).add_modifier(Modifier::UNDERLINED),
+                            Style::default()
+                                .fg(ACCENT)
+                                .add_modifier(Modifier::UNDERLINED),
                         )));
                     } else {
                         for l in wrap_text(raw_l, wrap_w) {
@@ -716,7 +719,10 @@ fn render_transcript(f: &mut Frame, area: Rect, state: &ChatState) {
                 }
             } else {
                 lines.push(Line::from(Span::styled(
-                    format!("  [thinking: {} chars]", state.live_reasoning.chars().count()),
+                    format!(
+                        "  [thinking: {} chars]",
+                        state.live_reasoning.chars().count()
+                    ),
                     Style::default().fg(MUTED),
                 )));
             }
@@ -841,7 +847,9 @@ mod tests {
 
     #[test]
     fn test_extract_urls_from_line() {
-        let urls = extract_urls_from_line("  See [item](https://jp.mercari.com/item/m123) and https://example.com/a.");
+        let urls = extract_urls_from_line(
+            "  See [item](https://jp.mercari.com/item/m123) and https://example.com/a.",
+        );
         assert_eq!(urls.len(), 2);
         assert_eq!(urls[0].2, "https://jp.mercari.com/item/m123");
         assert_eq!(urls[1].2, "https://example.com/a");

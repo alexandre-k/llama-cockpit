@@ -25,7 +25,7 @@ use tokio::sync::mpsc;
 
 use crate::Pay402Args;
 use crate::client::{
-    InitialOutcome, InspectedChallenge, Pay402Config, Pay402Session, ParsedReceipt, PolicyVerdict,
+    InitialOutcome, InspectedChallenge, ParsedReceipt, Pay402Config, Pay402Session, PolicyVerdict,
     RetryOutcome, SessionLedger, SharedInvoiceSummary,
 };
 use crate::wallets::{
@@ -219,7 +219,6 @@ impl UiState {
 }
 
 pub async fn run_async(args: Pay402Args) -> anyhow::Result<()> {
-
     let mut config = Pay402Config {
         allow_insecure_http_for_tests: args.allow_insecure_http,
         ..Pay402Config::default()
@@ -236,8 +235,14 @@ pub async fn run_async(args: Pay402Args) -> anyhow::Result<()> {
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())
     };
-    let lightning_cmd = args.lightning_cmd.clone().or_else(|| env_opt("LLM_PAY_COMMAND"));
-    let phoenixd_url = args.phoenixd_url.clone().or_else(|| env_opt("PHOENIXD_URL"));
+    let lightning_cmd = args
+        .lightning_cmd
+        .clone()
+        .or_else(|| env_opt("LLM_PAY_COMMAND"));
+    let phoenixd_url = args
+        .phoenixd_url
+        .clone()
+        .or_else(|| env_opt("PHOENIXD_URL"));
     let phoenixd_password = args
         .phoenixd_password
         .clone()
@@ -389,7 +394,9 @@ fn handle_worker_event(
                             .map(|w| format!(" [{w}]"))
                             .unwrap_or_default()
                     );
-                    state.push_log(format!("HTTP {status} Authz failure (no payment attempted)"));
+                    state.push_log(format!(
+                        "HTTP {status} Authz failure (no payment attempted)"
+                    ));
                 }
                 InitialOutcome::PaymentRequired {
                     status,
@@ -410,11 +417,9 @@ fn handle_worker_event(
                     state.push_log(format!("HTTP 402: parsed {count} challenge(s)"));
 
                     // Auto-select first allowed challenge with a wallet if available.
-                    if let Some(idx) = state
-                        .challenges
-                        .iter()
-                        .position(|c| c.has_wallet && matches!(c.verdict, PolicyVerdict::Allowed { .. }))
-                    {
+                    if let Some(idx) = state.challenges.iter().position(|c| {
+                        c.has_wallet && matches!(c.verdict, PolicyVerdict::Allowed { .. })
+                    }) {
                         state.selected_challenge = idx;
                     }
 
@@ -537,7 +542,11 @@ fn handle_key(
             state.auto_pay = !state.auto_pay;
             state.push_log(format!(
                 "Auto-pay {}",
-                if state.auto_pay { "ENABLED" } else { "DISABLED" }
+                if state.auto_pay {
+                    "ENABLED"
+                } else {
+                    "DISABLED"
+                }
             ));
         }
         KeyCode::Char('h') => {
@@ -573,8 +582,10 @@ fn handle_key(
         KeyCode::Char('y') | KeyCode::Char('p') if state.awaiting_confirm && !state.busy => {
             if let (Some(ch), Some(snap)) = (state.selected().cloned(), state.snapshot.clone()) {
                 state.busy = true;
-                state.status_line =
-                    format!("Executing payment via {}:{}...", ch.challenge.protocol, ch.challenge.rail);
+                state.status_line = format!(
+                    "Executing payment via {}:{}...",
+                    ch.challenge.protocol, ch.challenge.rail
+                );
                 let _ = cmd_tx.send(WorkerCmd::PayAndRetry {
                     challenge: Box::new(ch),
                     snapshot: snap,
@@ -622,12 +633,10 @@ fn render_ui(f: &mut Frame, state: &UiState) {
     render_receipt_pane(f, right[1], state);
     render_ledger(f, root[2], state);
 
-    let footer = Paragraph::new(Line::from(vec![
-        Span::styled(
-            " e:URL  m:Method  b:Body  t:Bearer  s/Enter:Send  y/p:Pay  n:Cancel  a:AutoPay  h:HTTP  j/k:Select  q:Quit",
-            Style::default().fg(MUTED),
-        ),
-    ]));
+    let footer = Paragraph::new(Line::from(vec![Span::styled(
+        " e:URL  m:Method  b:Body  t:Bearer  s/Enter:Send  y/p:Pay  n:Cancel  a:AutoPay  h:HTTP  j/k:Select  q:Quit",
+        Style::default().fg(MUTED),
+    )]));
     f.render_widget(footer, root[3]);
 
     if let Some(field) = state.editing {
@@ -654,13 +663,20 @@ fn render_request_bar(f: &mut Frame, area: Rect, state: &UiState) {
         Line::from(vec![
             Span::styled(
                 format!(" {} ", state.method.as_str()),
-                Style::default().fg(Color::Black).bg(BG_ACCENT).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(Color::Black)
+                    .bg(BG_ACCENT)
+                    .add_modifier(Modifier::BOLD),
             ),
             Span::raw(" "),
             Span::raw(&state.url),
             Span::raw("  "),
             Span::styled(
-                if state.allow_insecure_http { "[HTTP OK]" } else { "[HTTPS ONLY]" },
+                if state.allow_insecure_http {
+                    "[HTTP OK]"
+                } else {
+                    "[HTTPS ONLY]"
+                },
                 Style::default().fg(if state.allow_insecure_http { WARN } else { OK }),
             ),
         ]),
@@ -709,10 +725,10 @@ fn render_challenge_inspector(f: &mut Frame, area: Rect, state: &UiState) {
             .network
             .as_ref()
             .map_or_else(|| "-".into(), ToString::to_string);
-        let exp = c.challenge.expires_at.map_or_else(
-            || "none".into(),
-            |e| format!("{}s", e.saturating_sub(now)),
-        );
+        let exp = c
+            .challenge
+            .expires_at
+            .map_or_else(|| "none".into(), |e| format!("{}s", e.saturating_sub(now)));
         let policy_tag = match &c.verdict {
             PolicyVerdict::Allowed { .. } => "PASS",
             PolicyVerdict::Rejected { .. } => "FAIL",
@@ -764,7 +780,11 @@ fn render_policy_confirm(f: &mut Frame, area: Rect, state: &UiState) {
     let mut lines = vec![Line::from(vec![
         Span::styled("Auto-Pay: ", Style::default().fg(MUTED)),
         Span::styled(
-            if state.auto_pay { "ON (within policy)" } else { "OFF (explicit confirm)" },
+            if state.auto_pay {
+                "ON (within policy)"
+            } else {
+                "OFF (explicit confirm)"
+            },
             Style::default().fg(if state.auto_pay { WARN } else { OK }),
         ),
     ])];
@@ -806,7 +826,10 @@ fn render_policy_confirm(f: &mut Frame, area: Rect, state: &UiState) {
     let block = Block::default()
         .title(" 3. Policy Check & Confirmation ")
         .borders(Borders::ALL);
-    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }).block(block), area);
+    f.render_widget(
+        Paragraph::new(lines).wrap(Wrap { trim: true }).block(block),
+        area,
+    );
 }
 
 fn render_receipt_pane(f: &mut Frame, area: Rect, state: &UiState) {
@@ -855,7 +878,10 @@ fn render_receipt_pane(f: &mut Frame, area: Rect, state: &UiState) {
     let block = Block::default()
         .title(" 4. Payment Execution & Receipt ")
         .borders(Borders::ALL);
-    f.render_widget(Paragraph::new(lines).wrap(Wrap { trim: true }).block(block), area);
+    f.render_widget(
+        Paragraph::new(lines).wrap(Wrap { trim: true }).block(block),
+        area,
+    );
 }
 
 fn render_ledger(f: &mut Frame, area: Rect, state: &UiState) {

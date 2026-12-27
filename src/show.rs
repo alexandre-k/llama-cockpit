@@ -1,33 +1,51 @@
 use crate::api::ApiClient;
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use base64::Engine;
 use serde_json::Value;
 use std::io::IsTerminal;
 use std::time::Duration;
 
-const SKIP_PREFIXES: &[&str] = &["/health", "/v1/models", "/api/", "/upstream/", "/logs", "/running"];
+const SKIP_PREFIXES: &[&str] = &[
+    "/health",
+    "/v1/models",
+    "/api/",
+    "/upstream/",
+    "/logs",
+    "/running",
+];
 
 pub async fn activity(api: &ApiClient, limit: usize) -> Result<Vec<Value>, String> {
     let val = api
-        .get_json_checked(&format!("/api/metrics/activity?limit={limit}"), Duration::from_secs(10))
+        .get_json_checked(
+            &format!("/api/metrics/activity?limit={limit}"),
+            Duration::from_secs(10),
+        )
         .await
         .map_err(|e| match e {
             crate::api::ApiError::InvalidJson(_) => {
-                "This llama-swap version has no request log API. Update it: llm start --update".to_string()
+                "This llama-swap version has no request log API. Update it: llm start --update"
+                    .to_string()
             }
             other => format!("Cannot reach llama-swap ({other}). Is it running? (llm start)"),
         })?;
-    Ok(val.get("data").and_then(|v| v.as_array()).cloned().unwrap_or_default())
+    Ok(val
+        .get("data")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default())
 }
 
 pub async fn capture(api: &ApiClient, entry: &Value) -> Option<Value> {
     let cid = entry.get("capture_id").and_then(|v| {
-        v.as_str().map(|s| s.to_string()).or_else(|| v.as_u64().map(|n| n.to_string()))
+        v.as_str()
+            .map(|s| s.to_string())
+            .or_else(|| v.as_u64().map(|n| n.to_string()))
     })?;
     if cid.is_empty() || entry.get("has_capture").and_then(|v| v.as_bool()) == Some(false) {
         return None;
     }
-    api.get_json(&format!("/api/captures/{cid}"), Duration::from_secs(10)).await
+    api.get_json(&format!("/api/captures/{cid}"), Duration::from_secs(10))
+        .await
 }
 
 fn decode_bytes_field(v: Option<&Value>) -> String {
@@ -39,23 +57,35 @@ fn decode_bytes_field(v: Option<&Value>) -> String {
         return s.to_string();
     }
     if let Some(arr) = val.as_array() {
-        let bytes: Vec<u8> = arr.iter().filter_map(|b| b.as_u64().map(|n| n as u8)).collect();
+        let bytes: Vec<u8> = arr
+            .iter()
+            .filter_map(|b| b.as_u64().map(|n| n as u8))
+            .collect();
         return String::from_utf8_lossy(&bytes).to_string();
     }
     String::new()
 }
 
 pub fn text_of(content: Option<&Value>) -> String {
-    let Some(c) = content else { return String::new() };
+    let Some(c) = content else {
+        return String::new();
+    };
     if let Some(s) = c.as_str() {
         return s.to_string();
     }
     if let Some(arr) = c.as_array() {
         let mut parts = Vec::new();
         for p in arr {
-            let Some(t) = p.get("type").and_then(|v| v.as_str()) else { continue };
+            let Some(t) = p.get("type").and_then(|v| v.as_str()) else {
+                continue;
+            };
             match t {
-                "text" => parts.push(p.get("text").and_then(|v| v.as_str()).unwrap_or("").to_string()),
+                "text" => parts.push(
+                    p.get("text")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("")
+                        .to_string(),
+                ),
                 "image_url" | "input_image" | "image" => parts.push("[image]".to_string()),
                 "input_audio" | "audio" => parts.push("[audio]".to_string()),
                 other => parts.push(format!("[{other}]")),
@@ -94,7 +124,9 @@ pub fn parse_capture(cap: &Value) -> ParsedCapture {
             if !t.starts_with("data:") || t == "data: [DONE]" {
                 continue;
             }
-            let Ok(ch) = serde_json::from_str::<Value>(t[5..].trim()) else { continue };
+            let Ok(ch) = serde_json::from_str::<Value>(t[5..].trim()) else {
+                continue;
+            };
             if let Some(choices) = ch.get("choices").and_then(|v| v.as_array()) {
                 for c in choices {
                     let d = c.get("delta").unwrap_or(&Value::Null);
@@ -129,7 +161,11 @@ pub fn parse_capture(cap: &Value) -> ParsedCapture {
             }
         }
         if let Some(err) = j.get("error") {
-            let msg = err.get("message").and_then(|v| v.as_str()).map(|s| s.to_string()).unwrap_or_else(|| err.to_string());
+            let msg = err
+                .get("message")
+                .and_then(|v| v.as_str())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| err.to_string());
             answer.push_str(&format!("[error] {msg}"));
         }
     } else {
@@ -216,14 +252,25 @@ pub struct ConversationDetail {
 pub fn summarize_activity_row(r: &Value) -> ActivitySummary {
     let ts = r.get("timestamp").and_then(|v| v.as_str()).unwrap_or("");
     let time: String = ts.chars().skip(11).take(8).collect();
-    let status = r.get("resp_status_code").and_then(|v| v.as_u64()).unwrap_or(200);
+    let status = r
+        .get("resp_status_code")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(200);
     let tok = r.get("tokens").unwrap_or(&Value::Null);
     let input_tokens = tok.get("input_tokens").and_then(|v| v.as_i64());
     let output_tokens = tok.get("output_tokens").and_then(|v| v.as_i64());
     let duration_s = r.get("duration_ms").and_then(|v| v.as_f64()).unwrap_or(0.0) / 1000.0;
     let id = r.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
-    let src = r.get("src").and_then(|v| v.as_str()).unwrap_or("").replace("ip:", "");
-    let model = r.get("model").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let src = r
+        .get("src")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .replace("ip:", "");
+    let model = r
+        .get("model")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     ActivitySummary {
         id,
         time,
@@ -261,7 +308,13 @@ pub async fn fetch_conversation_detail(api: &ApiClient, row: &Value) -> Conversa
     };
     let c = parse_capture(&cap);
     let mut settings = Vec::new();
-    for k in ["temperature", "top_p", "max_tokens", "max_completion_tokens", "stream"] {
+    for k in [
+        "temperature",
+        "top_p",
+        "max_tokens",
+        "max_completion_tokens",
+        "stream",
+    ] {
         if let Some(v) = c.request.get(k) {
             settings.push(format!("{k}={v}"));
         }
@@ -269,7 +322,12 @@ pub async fn fetch_conversation_detail(api: &ApiClient, row: &Value) -> Conversa
     if let Some(tools) = c.request.get("tools").and_then(|v| v.as_array()) {
         let names: Vec<&str> = tools
             .iter()
-            .map(|t| t.get("function").and_then(|f| f.get("name")).and_then(|n| n.as_str()).unwrap_or("?"))
+            .map(|t| {
+                t.get("function")
+                    .and_then(|f| f.get("name"))
+                    .and_then(|n| n.as_str())
+                    .unwrap_or("?")
+            })
             .collect();
         settings.push(format!("tools={}", names.join(", ")));
     }
@@ -279,7 +337,11 @@ pub async fn fetch_conversation_detail(api: &ApiClient, row: &Value) -> Conversa
 
     let mut messages = Vec::with_capacity(c.messages.len());
     for m in &c.messages {
-        let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("?").to_string();
+        let role = m
+            .get("role")
+            .and_then(|v| v.as_str())
+            .unwrap_or("?")
+            .to_string();
         let mut body = text_of(m.get("content"));
         if let Some(tcs) = m.get("tool_calls").and_then(|v| v.as_array()) {
             let calls: Vec<String> = tcs
@@ -306,7 +368,11 @@ pub async fn fetch_conversation_detail(api: &ApiClient, row: &Value) -> Conversa
     let mut tool_calls = Vec::new();
     for t in &c.tool_calls {
         let f = t.get("function").unwrap_or(&Value::Null);
-        if let Some(name) = f.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        if let Some(name) = f
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
             let args = f.get("arguments").and_then(|v| v.as_str()).unwrap_or("");
             tool_calls.push((name.to_string(), args.to_string()));
         }
@@ -324,31 +390,68 @@ pub async fn fetch_conversation_detail(api: &ApiClient, row: &Value) -> Conversa
 }
 
 fn header(r: &Value, tty: bool) -> String {
-    let (b, d, g, rd, o) = if tty { ("\x1b[1m", "\x1b[2m", "\x1b[32m", "\x1b[31m", "\x1b[0m") } else { ("", "", "", "", "") };
+    let (b, d, g, rd, o) = if tty {
+        ("\x1b[1m", "\x1b[2m", "\x1b[32m", "\x1b[31m", "\x1b[0m")
+    } else {
+        ("", "", "", "", "")
+    };
     let ts = r.get("timestamp").and_then(|v| v.as_str()).unwrap_or("");
     let t: String = ts.chars().skip(11).take(8).collect();
-    let st = r.get("resp_status_code").and_then(|v| v.as_u64()).unwrap_or(200);
-    let mark = if st < 400 { format!("{g}✓{o}") } else { format!("{rd}✗ {st}{o}") };
+    let st = r
+        .get("resp_status_code")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(200);
+    let mark = if st < 400 {
+        format!("{g}✓{o}")
+    } else {
+        format!("{rd}✗ {st}{o}")
+    };
     let tok = r.get("tokens").unwrap_or(&Value::Null);
-    let inp = tok.get("input_tokens").and_then(|v| v.as_i64()).map(|n| n.to_string()).unwrap_or_else(|| "?".into());
-    let outp = tok.get("output_tokens").and_then(|v| v.as_i64()).map(|n| n.to_string()).unwrap_or_else(|| "?".into());
+    let inp = tok
+        .get("input_tokens")
+        .and_then(|v| v.as_i64())
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| "?".into());
+    let outp = tok
+        .get("output_tokens")
+        .and_then(|v| v.as_i64())
+        .map(|n| n.to_string())
+        .unwrap_or_else(|| "?".into());
     let dur = r.get("duration_ms").and_then(|v| v.as_f64()).unwrap_or(0.0) / 1000.0;
     let id = r.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
-    let src = r.get("src").and_then(|v| v.as_str()).unwrap_or("").replace("ip:", "");
+    let src = r
+        .get("src")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .replace("ip:", "");
     let model = r.get("model").and_then(|v| v.as_str()).unwrap_or("");
-    format!("{mark} {b}#{id}{o} {d}{t}{o} {src} · {b}{model}{o} · read {inp} · wrote {outp} · {dur:.1}s")
+    format!(
+        "{mark} {b}#{id}{o} {d}{t}{o} {src} · {b}{model}{o} · read {inp} · wrote {outp} · {dur:.1}s"
+    )
 }
 
 async fn print_full(api: &ApiClient, r: &Value, history: bool, reasoning: bool, tty: bool) {
-    let (b, d, y, g, o) = if tty { ("\x1b[1m", "\x1b[2m", "\x1b[33m", "\x1b[32m", "\x1b[0m") } else { ("", "", "", "", "") };
+    let (b, d, y, g, o) = if tty {
+        ("\x1b[1m", "\x1b[2m", "\x1b[33m", "\x1b[32m", "\x1b[0m")
+    } else {
+        ("", "", "", "", "")
+    };
     println!("{}", header(r, tty));
     let Some(cap) = capture(api, r).await else {
-        println!("  {d}(no stored copy: it was too large, or older than what llama-swap keeps){o}\n");
+        println!(
+            "  {d}(no stored copy: it was too large, or older than what llama-swap keeps){o}\n"
+        );
         return;
     };
     let c = parse_capture(&cap);
     let mut opts = Vec::new();
-    for k in ["temperature", "top_p", "max_tokens", "max_completion_tokens", "stream"] {
+    for k in [
+        "temperature",
+        "top_p",
+        "max_tokens",
+        "max_completion_tokens",
+        "stream",
+    ] {
         if let Some(v) = c.request.get(k) {
             opts.push(format!("{k}={v}"));
         }
@@ -356,7 +459,12 @@ async fn print_full(api: &ApiClient, r: &Value, history: bool, reasoning: bool, 
     if let Some(tools) = c.request.get("tools").and_then(|v| v.as_array()) {
         let names: Vec<&str> = tools
             .iter()
-            .map(|t| t.get("function").and_then(|f| f.get("name")).and_then(|n| n.as_str()).unwrap_or("?"))
+            .map(|t| {
+                t.get("function")
+                    .and_then(|f| f.get("name"))
+                    .and_then(|n| n.as_str())
+                    .unwrap_or("?")
+            })
             .collect();
         opts.push(format!("tools={}", names.join(", ")));
     }
@@ -370,7 +478,11 @@ async fn print_full(api: &ApiClient, r: &Value, history: bool, reasoning: bool, 
     let msgs: Vec<&Value> = if history {
         c.messages.iter().collect()
     } else {
-        let u: Vec<&Value> = c.messages.iter().filter(|m| m.get("role").and_then(|v| v.as_str()) == Some("user")).collect();
+        let u: Vec<&Value> = c
+            .messages
+            .iter()
+            .filter(|m| m.get("role").and_then(|v| v.as_str()) == Some("user"))
+            .collect();
         u.last().copied().into_iter().collect()
     };
     if !history && c.messages.len() > 1 {
@@ -413,7 +525,10 @@ async fn print_full(api: &ApiClient, r: &Value, history: bool, reasoning: bool, 
             println!("\n  {b}{d}reasoning{o}");
             println!("    {d}{}{o}", c.reasoning.replace('\n', "\n    "));
         } else {
-            println!("\n  {d}(reasoning hidden: {} characters){o}", c.reasoning.chars().count());
+            println!(
+                "\n  {d}(reasoning hidden: {} characters){o}",
+                c.reasoning.chars().count()
+            );
         }
     }
     println!("\n  {b}{g}answer{o}");
@@ -424,7 +539,11 @@ async fn print_full(api: &ApiClient, r: &Value, history: bool, reasoning: bool, 
     }
     for t in &c.tool_calls {
         let f = t.get("function").unwrap_or(&Value::Null);
-        if let Some(name) = f.get("name").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+        if let Some(name) = f
+            .get("name")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+        {
             let args = f.get("arguments").and_then(|v| v.as_str()).unwrap_or("");
             println!("    [tool call: {name}({args})]");
         }
@@ -498,11 +617,14 @@ pub async fn cmd_show(
     };
 
     let pick = if want == "last" {
-        rows.into_iter().max_by_key(|r| r.get("id").and_then(|v| v.as_u64()).unwrap_or(0))
+        rows.into_iter()
+            .max_by_key(|r| r.get("id").and_then(|v| v.as_u64()).unwrap_or(0))
     } else {
         let stripped = want.trim_start_matches('#');
-        rows.into_iter()
-            .find(|r| r.get("id").and_then(|v| v.as_u64()).map(|n| n.to_string()) == Some(stripped.to_string()))
+        rows.into_iter().find(|r| {
+            r.get("id").and_then(|v| v.as_u64()).map(|n| n.to_string())
+                == Some(stripped.to_string())
+        })
     };
     let Some(row) = pick else {
         bail!("No request #{want} (see the list: llm show)");

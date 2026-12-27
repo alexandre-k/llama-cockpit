@@ -3,12 +3,13 @@
 //! `find_story` -> `discuss_story` -> `job_status`.
 
 use super::metrics::AgentMetrics;
-use super::{call_autonomous, AgentEvent, Call, Client, Reply, Settings, SpendTracker};
+use super::{AgentEvent, Call, Client, Reply, Settings, SpendTracker, call_autonomous};
 use gentle_crawl::{
-    client_builder, feed, public_url, reader, why, FileStore, Kind, Line, MemoryStore, Polite, ACCEPT_HTML, ACCEPT_RSS,
+    ACCEPT_HTML, ACCEPT_RSS, FileStore, Kind, Line, MemoryStore, Polite, client_builder, feed,
+    public_url, reader, why,
 };
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -161,7 +162,10 @@ pub fn stories_from_next_data(html: &str, base_url: &str) -> Vec<DiscoveredStory
     let Ok(val) = serde_json::from_str::<Value>(&html[start..start + end]) else {
         return Vec::new();
     };
-    let Some(items) = val.pointer("/props/pageProps/data/items/items").and_then(Value::as_array) else {
+    let Some(items) = val
+        .pointer("/props/pageProps/data/items/items")
+        .and_then(Value::as_array)
+    else {
         return Vec::new();
     };
     let origin = base_url.trim_end_matches('/');
@@ -193,10 +197,17 @@ pub fn stories_from_next_data(html: &str, base_url: &str) -> Vec<DiscoveredStory
 }
 
 /// Lightly crawl just the first page (or RSS/Atom feed) of `site_url` using `gentle-crawl`.
-pub async fn crawl_front_page(site_url: &str, llm_home: &Path) -> Result<Vec<DiscoveredStory>, String> {
+pub async fn crawl_front_page(
+    site_url: &str,
+    llm_home: &Path,
+) -> Result<Vec<DiscoveredStory>, String> {
     let url = public_url(site_url)?;
     let line = Arc::new(Line::new(1.0));
-    let polite = Polite::with_user_agent(line.clone(), "llama-cockpit/0.1 (polite-discover)", "llama-cockpit");
+    let polite = Polite::with_user_agent(
+        line.clone(),
+        "llama-cockpit/0.1 (polite-discover)",
+        "llama-cockpit",
+    );
     match FileStore::new(llm_home.join("crawl-cache")) {
         Ok(store) => polite.set_store(Arc::new(store)),
         Err(_) => polite.set_store(Arc::new(MemoryStore::new())),
@@ -207,18 +218,25 @@ pub async fn crawl_front_page(site_url: &str, llm_home: &Path) -> Result<Vec<Dis
 
     reader(why("discover", async {
         if looks_like_feed_url(&url) {
-            let fetched = polite.get(&http, url, 512 * 1024, ACCEPT_RSS, Kind::Feed).await?;
+            let fetched = polite
+                .get(&http, url, 512 * 1024, ACCEPT_RSS, Kind::Feed)
+                .await?;
             let parsed = feed::parse(&fetched.body);
             return Ok(stories_from_feed(&parsed));
         }
 
         // Fetch only the first page lightly.
-        let fetched = polite.get(&http, url.clone(), 600 * 1024, ACCEPT_HTML, Kind::Page).await?;
+        let fetched = polite
+            .get(&http, url.clone(), 600 * 1024, ACCEPT_HTML, Kind::Page)
+            .await?;
 
         // 1. Standard RSS/Atom autodiscovery via <link rel="alternate">.
         if let Some(feed_url_str) = feed::discover(&fetched.body, &fetched.url) {
             if let Ok(feed_url) = public_url(&feed_url_str) {
-                if let Ok(feed_fetched) = polite.get(&http, feed_url, 512 * 1024, ACCEPT_RSS, Kind::Feed).await {
+                if let Ok(feed_fetched) = polite
+                    .get(&http, feed_url, 512 * 1024, ACCEPT_RSS, Kind::Feed)
+                    .await
+                {
                     let stories = stories_from_feed(&feed::parse(&feed_fetched.body));
                     if !stories.is_empty() {
                         return Ok(stories);
@@ -228,8 +246,14 @@ pub async fn crawl_front_page(site_url: &str, llm_home: &Path) -> Result<Vec<Dis
         }
 
         // 2. Well-known /rss fallback (e.g. stacker.news serves /rss without a <link rel="alternate"> tag).
-        if let Ok(rss_url) = url.join("/rss").and_then(|u| public_url(u.as_str()).map_err(|_| url::ParseError::EmptyHost)) {
-            if let Ok(feed_fetched) = polite.get(&http, rss_url, 512 * 1024, ACCEPT_RSS, Kind::Feed).await {
+        if let Ok(rss_url) = url
+            .join("/rss")
+            .and_then(|u| public_url(u.as_str()).map_err(|_| url::ParseError::EmptyHost))
+        {
+            if let Ok(feed_fetched) = polite
+                .get(&http, rss_url, 512 * 1024, ACCEPT_RSS, Kind::Feed)
+                .await
+            {
                 let stories = stories_from_feed(&feed::parse(&feed_fetched.body));
                 if !stories.is_empty() {
                     return Ok(stories);
@@ -243,7 +267,10 @@ pub async fn crawl_front_page(site_url: &str, llm_home: &Path) -> Result<Vec<Dis
             return Ok(stories);
         }
 
-        Err(format!("No feed or front-page stories found at {}", fetched.url))
+        Err(format!(
+            "No feed or front-page stories found at {}",
+            fetched.url
+        ))
     }))
     .await
 }
@@ -287,7 +314,11 @@ pub fn parse_job_status(reply: &Reply) -> (Option<String>, Option<String>, Optio
         .get("story_id")
         .or_else(|| v.get("storyId"))
         .or_else(|| v.get("story").and_then(|s| s.get("id")))
-        .and_then(|s| s.as_str().map(String::from).or_else(|| s.as_u64().map(|n| n.to_string())));
+        .and_then(|s| {
+            s.as_str()
+                .map(String::from)
+                .or_else(|| s.as_u64().map(|n| n.to_string()))
+        });
     (status, step, story_id)
 }
 
@@ -357,7 +388,10 @@ pub async fn discover_and_discuss(
             continue;
         }
 
-        send_status(tx, format!("requesting discuss_story: {}", clip_chars(&story.title, 40)));
+        send_status(
+            tx,
+            format!("requesting discuss_story: {}", clip_chars(&story.title, 40)),
+        );
         let discuss_args = json!({
             "title": clip_chars(&story.title, MAX_TITLE_CHARS),
             "url": story.url,
@@ -379,11 +413,15 @@ pub async fn discover_and_discuss(
             for attempt in 1..=JOB_POLL_ATTEMPTS {
                 send_status(
                     tx,
-                    format!("discussing ({attempt}/{JOB_POLL_ATTEMPTS}): {}", clip_chars(&story.title, 36)),
+                    format!(
+                        "discussing ({attempt}/{JOB_POLL_ATTEMPTS}): {}",
+                        clip_chars(&story.title, 36)
+                    ),
                 );
                 tokio::time::sleep(JOB_POLL_INTERVAL).await;
                 let status_call = Call::new("job_status", &json!({ "job": job_id }).to_string())?;
-                let status_reply = call_mcp_step(client, &status_call, set, tracker, metrics, tx).await?;
+                let status_reply =
+                    call_mcp_step(client, &status_call, set, tracker, metrics, tx).await?;
                 let (st, step, sid) = parse_job_status(&status_reply);
                 if let Some(step_str) = &step {
                     send_status(tx, format!("discussing: {step_str}"));
@@ -484,7 +522,8 @@ mod tests {
         let job_reply = Reply::note(r#"{"job":"job_42"}"#.into());
         assert_eq!(extract_job_id(&job_reply).as_deref(), Some("job_42"));
 
-        let status_reply = Reply::note(r#"{"status":"done","step":"published","story_id":"st_9"}"#.into());
+        let status_reply =
+            Reply::note(r#"{"status":"done","step":"published","story_id":"st_9"}"#.into());
         let (st, step, sid) = parse_job_status(&status_reply);
         assert_eq!(st.as_deref(), Some("done"));
         assert_eq!(step.as_deref(), Some("published"));
@@ -496,7 +535,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("llm-discover-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut h = DiscoverHistory::default();
-        h.record("https://stacker.news/items/1/", "Hello", "discussed", Some("s1".into()));
+        h.record(
+            "https://stacker.news/items/1/",
+            "Hello",
+            "discussed",
+            Some("s1".into()),
+        );
         assert!(h.contains("https://stacker.news/items/1", "other"));
         assert!(h.contains("https://other.example", "hello"));
         h.save(&dir);

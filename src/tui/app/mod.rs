@@ -9,10 +9,10 @@ pub mod tests;
 
 use crate::agent::{self, AgentEvent, Call, Client, Order, Proof, Reply};
 use crate::analyze::{self, AnalyzeEvent};
-use crate::api::{format_summary_plain, ApiClient, StreamEvent};
+use crate::api::{ApiClient, StreamEvent, format_summary_plain};
 use crate::config::{self, AppConfig, CATALOG};
 use crate::doctor;
-use crate::eval::{self, BenchEvent, EvalConfig, EvalEvent, DEFAULT_PAIRS};
+use crate::eval::{self, BenchEvent, DEFAULT_PAIRS, EvalConfig, EvalEvent};
 use crate::github::GitHub;
 use crate::hf;
 use crate::hf_advisor::{self, HardwareContext, HfAdvisorEvent};
@@ -25,18 +25,18 @@ use crate::show;
 use crate::tui::event::{AppEvent, MemorySearchItem};
 use crate::tui::tabs::agent::{AgentField, AgentState, AgentView};
 use crate::tui::tabs::analyze_ocr::{AnalyzeOcrState, AnalyzeOcrSubView, LANG_PRESETS, OCR_MODES};
-use crate::tui::tabs::bench_eval::{BenchEvalState, BenchEvalSubView, StepPauseState, EVAL_SUITES};
+use crate::tui::tabs::bench_eval::{BenchEvalState, BenchEvalSubView, EVAL_SUITES, StepPauseState};
 use crate::tui::tabs::chat::{
+    ChatMessage, ChatRole, ChatState, MercariCardPreview, SavedChatSession,
     append_chat_history_markdown, chat_autocomplete_candidates, export_chat_markdown,
-    list_saved_chat_sessions, load_latest_chat_session, save_chat_session, ChatMessage, ChatRole,
-    ChatState, MercariCardPreview, SavedChatSession,
+    list_saved_chat_sessions, load_latest_chat_session, save_chat_session,
 };
 use crate::tui::tabs::dashboard::DashboardState;
 use crate::tui::tabs::logs::{LogsState, LogsSubView};
 use crate::tui::tabs::models::{ModelsState, ModelsSubView};
 use crate::tui::tabs::settings::SettingsState;
 use crate::tui::text::TextInput;
-use crate::video_maker::{resolve_ws_url, AvatarMode, SentenceChunker, VideoMakerClient};
+use crate::video_maker::{AvatarMode, SentenceChunker, VideoMakerClient, resolve_ws_url};
 use crate::watch;
 use crossterm::event::{
     KeyCode, KeyEvent, KeyEventKind, KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
@@ -379,6 +379,7 @@ impl App {
         labels
     }
 
+    #[allow(dead_code)]
     pub fn has_active_work(&self) -> bool {
         !self.active_work_labels().is_empty()
     }
@@ -406,12 +407,7 @@ impl App {
     }
 
     pub fn open_model_picker(&mut self, target: ModelPickerTarget) {
-        let mut options: Vec<String> = self
-            .models
-            .installed
-            .iter()
-            .map(|m| m.id.clone())
-            .collect();
+        let mut options: Vec<String> = self.models.installed.iter().map(|m| m.id.clone()).collect();
         if options.is_empty() {
             options.push(self.cfg.default_model());
         }
@@ -705,8 +701,15 @@ impl App {
                 });
             }
             AppEvent::MemorySearchLoaded(items) => {
-                if let Some(Modal::MemorySearch { input, selected, .. }) = self.modal.take() {
-                    let sel = if items.is_empty() { 0 } else { selected.min(items.len() - 1) };
+                if let Some(Modal::MemorySearch {
+                    input, selected, ..
+                }) = self.modal.take()
+                {
+                    let sel = if items.is_empty() {
+                        0
+                    } else {
+                        selected.min(items.len() - 1)
+                    };
                     self.modal = Some(Modal::MemorySearch {
                         input,
                         items,
@@ -788,8 +791,10 @@ impl App {
                 }
             }
             AppEvent::MercariResults(cards) => {
-                self.chat.mercari_cards =
-                    cards.into_iter().map(MercariCardPreview::from_card).collect();
+                self.chat.mercari_cards = cards
+                    .into_iter()
+                    .map(MercariCardPreview::from_card)
+                    .collect();
                 self.chat.mercari_sel = 0;
                 self.chat.show_mercari_overview = !self.chat.mercari_cards.is_empty();
             }
@@ -849,12 +854,18 @@ impl App {
                 AnalyzeEvent::Notice(n) => self.analyze_ocr.a_status = n,
                 AnalyzeEvent::Stream(se) => match se {
                     StreamEvent::Status(s) => self.analyze_ocr.a_status = s,
-                    StreamEvent::PromptProgress { processed, total, .. } => {
+                    StreamEvent::PromptProgress {
+                        processed, total, ..
+                    } => {
                         self.analyze_ocr.a_status = format!("reading {processed}/{total}");
                     }
                     StreamEvent::ReasoningDelta(d) => self.analyze_ocr.a_reasoning.push_str(&d),
                     StreamEvent::ContentDelta(d) => self.analyze_ocr.a_output.push_str(&d),
-                    StreamEvent::Timings { predicted_n, predicted_per_second, .. } => {
+                    StreamEvent::Timings {
+                        predicted_n,
+                        predicted_per_second,
+                        ..
+                    } => {
                         self.analyze_ocr.a_status =
                             format!("{predicted_n} tok @ {predicted_per_second:.1} tok/s");
                     }
@@ -887,7 +898,11 @@ impl App {
                 OcrEvent::Stream(se) => match se {
                     StreamEvent::Status(s) => self.analyze_ocr.o_status = s,
                     StreamEvent::ContentDelta(d) => self.analyze_ocr.o_output.push_str(&d),
-                    StreamEvent::Timings { predicted_n, predicted_per_second, .. } => {
+                    StreamEvent::Timings {
+                        predicted_n,
+                        predicted_per_second,
+                        ..
+                    } => {
                         self.analyze_ocr.o_status =
                             format!("{predicted_n} tok @ {predicted_per_second:.1} tok/s");
                     }
@@ -976,8 +991,11 @@ impl App {
                     score,
                     summary,
                 } => {
-                    let sc = score.map(|s| format!("{s:.1}")).unwrap_or_else(|| "err".into());
-                    self.bench_eval.eval_status = format!("back-tr [{done}/{total}] {model} {name}: {sc}");
+                    let sc = score
+                        .map(|s| format!("{s:.1}"))
+                        .unwrap_or_else(|| "err".into());
+                    self.bench_eval.eval_status =
+                        format!("back-tr [{done}/{total}] {model} {name}: {sc}");
                     self.bench_eval.eval_summary = summary;
                 }
                 EvalEvent::Finished {
@@ -994,7 +1012,14 @@ impl App {
                     } else {
                         format!("Eval done; report: {}", report_path.display())
                     };
-                    self.toast(msg, if cancelled { ToastKind::Warn } else { ToastKind::Ok });
+                    self.toast(
+                        msg,
+                        if cancelled {
+                            ToastKind::Warn
+                        } else {
+                            ToastKind::Ok
+                        },
+                    );
                 }
             },
             AppEvent::HfDeviceCode { code, uri } => {
@@ -1042,5 +1067,4 @@ impl App {
             InputMode::Normal => self.handle_normal_key(key),
         }
     }
-
 }

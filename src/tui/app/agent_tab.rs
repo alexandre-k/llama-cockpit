@@ -1,8 +1,11 @@
 use super::*;
 
 impl App {
-    pub(super) fn spawn_agent<F>(&mut self, status: &str, work: impl FnOnce(mpsc::UnboundedSender<AgentEvent>) -> F)
-    where
+    pub(super) fn spawn_agent<F>(
+        &mut self,
+        status: &str,
+        work: impl FnOnce(mpsc::UnboundedSender<AgentEvent>) -> F,
+    ) where
         F: std::future::Future<Output = AgentEvent> + Send + 'static,
     {
         self.agent.running = true;
@@ -35,7 +38,11 @@ impl App {
             self.agent.tools.clear();
             self.agent.reply = None;
             self.spawn_agent("connecting to local mercari-mcp...", |_| async move {
-                AgentEvent::LocalTools(mercari::list_mercari_tools().await.map_err(|e| e.to_string()))
+                AgentEvent::LocalTools(
+                    mercari::list_mercari_tools()
+                        .await
+                        .map_err(|e| e.to_string()),
+                )
             });
             return;
         }
@@ -46,7 +53,13 @@ impl App {
         self.agent.client = None;
         self.agent.tools.clear();
         self.agent.reply = None;
-        self.spawn_agent("asking the site for its tools...", |_| async move { AgentEvent::Tools(Client::connect(&site, signer).await.map(|(c, t)| (Box::new(c), t))) });
+        self.spawn_agent("asking the site for its tools...", |_| async move {
+            AgentEvent::Tools(
+                Client::connect(&site, signer)
+                    .await
+                    .map(|(c, t)| (Box::new(c), t)),
+            )
+        });
     }
 
     pub(super) fn start_agent_call(&mut self) {
@@ -66,7 +79,8 @@ impl App {
             });
             return;
         }
-        let (Some(client), Some(tool)) = (self.agent.client.clone(), self.agent.tool().cloned()) else {
+        let (Some(client), Some(tool)) = (self.agent.client.clone(), self.agent.tool().cloned())
+        else {
             self.toast("Press r to load the site's tools first.", ToastKind::Warn);
             return;
         };
@@ -81,7 +95,9 @@ impl App {
         let metrics = self.agent.metrics.clone();
         self.agent.reply = None;
         self.spawn_agent("calling...", |tx| async move {
-            match agent::call_autonomous(&client, &call, &set, &mut tracker, metrics.as_deref()).await {
+            match agent::call_autonomous(&client, &call, &set, &mut tracker, metrics.as_deref())
+                .await
+            {
                 Ok((reply, Some(dec))) => {
                     let _ = tx.send(AgentEvent::Decision(dec));
                     AgentEvent::Reply(Ok(reply))
@@ -108,35 +124,41 @@ impl App {
         let llm_home = self.cfg.llm_home.clone();
         let crawl_site = self.agent.discover_site.value().trim().to_string();
         if crawl_site.is_empty() {
-            return self.toast("Discover site is empty (press D to set it).", ToastKind::Warn);
+            return self.toast(
+                "Discover site is empty (press D to set it).",
+                ToastKind::Warn,
+            );
         }
         let max_per_run = self.agent.discover_max.max(1);
         self.agent.reply = None;
-        self.spawn_agent(&format!("discovering from {crawl_site}..."), |tx| async move {
-            let client = match existing_client {
-                Some(c) if !existing_tools.is_empty() => c,
-                _ => match Client::connect(&site, signer).await {
-                    Ok((c, t)) => {
-                        let _ = tx.send(AgentEvent::Tools(Ok((Box::new(c.clone()), t))));
-                        c
-                    }
-                    Err(e) => return AgentEvent::Reply(Err(e)),
-                },
-            };
-            AgentEvent::Reply(
-                agent::discover::discover_and_discuss(
-                    &client,
-                    &set,
-                    &mut tracker,
-                    metrics.as_deref(),
-                    &llm_home,
-                    &crawl_site,
-                    max_per_run,
-                    Some(&tx),
+        self.spawn_agent(
+            &format!("discovering from {crawl_site}..."),
+            |tx| async move {
+                let client = match existing_client {
+                    Some(c) if !existing_tools.is_empty() => c,
+                    _ => match Client::connect(&site, signer).await {
+                        Ok((c, t)) => {
+                            let _ = tx.send(AgentEvent::Tools(Ok((Box::new(c.clone()), t))));
+                            c
+                        }
+                        Err(e) => return AgentEvent::Reply(Err(e)),
+                    },
+                };
+                AgentEvent::Reply(
+                    agent::discover::discover_and_discuss(
+                        &client,
+                        &set,
+                        &mut tracker,
+                        metrics.as_deref(),
+                        &llm_home,
+                        &crawl_site,
+                        max_per_run,
+                        Some(&tx),
+                    )
+                    .await,
                 )
-                .await,
-            )
-        });
+            },
+        );
     }
 
     pub(super) fn start_news_fetch(&mut self) {
@@ -174,7 +196,9 @@ impl App {
             let Ok(call) = Call::new(&tool_name, "{}") else {
                 return AgentEvent::Reply(Err("Invalid news tool call".into()));
             };
-            match agent::call_autonomous(&client, &call, &set, &mut tracker, metrics.as_deref()).await {
+            match agent::call_autonomous(&client, &call, &set, &mut tracker, metrics.as_deref())
+                .await
+            {
                 Ok((reply, Some(dec))) => {
                     let _ = tx.send(AgentEvent::Decision(dec));
                     AgentEvent::Reply(Ok(reply))
@@ -194,9 +218,16 @@ impl App {
             .agent
             .tools
             .iter()
-            .find(|t| matches!(t.name.as_str(), "get_story" | "story" | "read_story" | "item" | "article"))
+            .find(|t| {
+                matches!(
+                    t.name.as_str(),
+                    "get_story" | "story" | "read_story" | "item" | "article"
+                )
+            })
             .map(|t| t.name.clone());
-        let (Some(client), Some(tool_name), Some(id)) = (self.agent.client.clone(), story_tool, item.id) else {
+        let (Some(client), Some(tool_name), Some(id)) =
+            (self.agent.client.clone(), story_tool, item.id)
+        else {
             self.agent.news_article = item.body.or(Some(item.title));
             return;
         };
@@ -211,7 +242,9 @@ impl App {
         let mut tracker = self.agent.tracker.clone();
         let metrics = self.agent.metrics.clone();
         self.spawn_agent("reading story (auto-tip)...", |tx| async move {
-            match agent::call_autonomous(&client, &call, &set, &mut tracker, metrics.as_deref()).await {
+            match agent::call_autonomous(&client, &call, &set, &mut tracker, metrics.as_deref())
+                .await
+            {
                 Ok((reply, Some(dec))) => {
                     let _ = tx.send(AgentEvent::Decision(dec));
                     AgentEvent::Reply(Ok(reply))
@@ -226,13 +259,23 @@ impl App {
     pub(super) fn agent_client_for(&mut self, order: &Order) -> Option<Client> {
         let client = self.agent.client.clone().filter(|c| c.url() == order.site);
         if client.is_none() {
-            self.toast(format!("That payment is for {}. Go back to that site and press r first.", order.site), ToastKind::Warn);
+            self.toast(
+                format!(
+                    "That payment is for {}. Go back to that site and press r first.",
+                    order.site
+                ),
+                ToastKind::Warn,
+            );
         }
         client
     }
 
     pub(super) fn start_agent_payment(&mut self, order: Order) {
-        let (Some(client), Some(wallet)) = (self.agent_client_for(&order), self.agent.wallet.clone()) else { return };
+        let (Some(client), Some(wallet)) =
+            (self.agent_client_for(&order), self.agent.wallet.clone())
+        else {
+            return;
+        };
         self.agent.paying = true;
         self.spawn_agent("your wallet is paying...", |tx| async move {
             AgentEvent::Reply(agent::pay_and_call(&client, order, &wallet, &tx).await)
@@ -242,16 +285,25 @@ impl App {
     /// Make the paid call with its proof, the first time or again.
     pub(super) fn send_agent_proof(&mut self, order: Order, proof: Proof) {
         self.agent.paid = Some((order.clone(), proof.clone()));
-        let Some(client) = self.agent_client_for(&order) else { return };
+        let Some(client) = self.agent_client_for(&order) else {
+            return;
+        };
         self.spawn_agent("calling again with the proof...", |_| async move {
-            AgentEvent::Reply(client.call(&order.call, Some(&proof), order.quote.network).await)
+            AgentEvent::Reply(
+                client
+                    .call(&order.call, Some(&proof), order.quote.network)
+                    .await,
+            )
         });
     }
 
     /// Sign the next calls, or not. Without a key or its address, ask for that first.
     pub(super) fn set_agent_signing(&mut self, how: Signing) {
         if how != Signing::Off && !identity::exists(&self.cfg) {
-            return self.toast("There is no agent key yet: press g to make one.", ToastKind::Warn);
+            return self.toast(
+                "There is no agent key yet: press g to make one.",
+                ToastKind::Warn,
+            );
         }
         if how != Signing::Off && identity::address(&self.cfg).is_none() {
             return self.ask_to_publish();
@@ -262,7 +314,10 @@ impl App {
                     c.sign(signer);
                 }
                 self.agent.signing = how;
-                self.toast(format!("The next calls are {}.", how.words()), ToastKind::Info);
+                self.toast(
+                    format!("The next calls are {}.", how.words()),
+                    ToastKind::Info,
+                );
             }
             Err(e) => self.toast(format!("{e}"), ToastKind::Error),
         }
@@ -289,13 +344,19 @@ impl App {
 
     pub(super) fn make_agent_key(&mut self) {
         if identity::exists(&self.cfg) {
-            return self.toast("There is a key already. To replace it: llm agent identity new", ToastKind::Info);
+            return self.toast(
+                "There is a key already. To replace it: llm agent identity new",
+                ToastKind::Info,
+            );
         }
         self.agent.error = None;
         match identity::create(&self.cfg) {
             Ok(_) => {
                 self.toast("Made an agent key.", ToastKind::Ok);
-                self.agent.reply = Some(Reply::note(format!("Press P to publish the public key to a GitHub gist, or do it yourself and press a.\n\n{}", identity::next_steps(&self.cfg))));
+                self.agent.reply = Some(Reply::note(format!(
+                    "Press P to publish the public key to a GitHub gist, or do it yourself and press a.\n\n{}",
+                    identity::next_steps(&self.cfg)
+                )));
                 self.ask_to_publish();
             }
             Err(e) => self.toast(format!("{e}"), ToastKind::Error),
@@ -305,10 +366,15 @@ impl App {
     pub(super) fn use_typed_preimage(&mut self) {
         let typed = self.agent.preimage.value().to_string();
         self.agent.preimage.clear();
-        let Some(order) = self.agent.order().cloned() else { return };
+        let Some(order) = self.agent.order().cloned() else {
+            return;
+        };
         match order.proof(&typed) {
             Some(proof) => self.send_agent_proof(order, proof),
-            None => self.toast("That is not the preimage of this invoice.", ToastKind::Error),
+            None => self.toast(
+                "That is not the preimage of this invoice.",
+                ToastKind::Error,
+            ),
         }
     }
 
@@ -332,7 +398,10 @@ impl App {
                 self.agent.payment_log = self.agent.tracker.recent_audit(100);
                 if dec.decision == "paid" {
                     self.toast(
-                        format!("Paid {} ({}): {} sats", dec.kind, dec.protocol, dec.amount_sats),
+                        format!(
+                            "Paid {} ({}): {} sats",
+                            dec.kind, dec.protocol, dec.amount_sats
+                        ),
                         ToastKind::Ok,
                     );
                 } else {
@@ -378,7 +447,9 @@ impl App {
             }
             AgentEvent::Code { code, page } => {
                 self.agent.status = "waiting for you to approve it on GitHub (Esc stops)...".into();
-                self.agent.reply = Some(Reply::note(format!("Open {page}\n\nand type this code:  {code}")));
+                self.agent.reply = Some(Reply::note(format!(
+                    "Open {page}\n\nand type this code:  {code}"
+                )));
                 return;
             }
             AgentEvent::Published(Ok(words)) => {
@@ -420,9 +491,14 @@ impl App {
                 self.agent.payment_scroll = self.agent.payment_scroll.saturating_sub(1);
             }
             KeyCode::Char('J') | KeyCode::PageDown => self.agent.scroll += 5,
-            KeyCode::Char('K') | KeyCode::PageUp => self.agent.scroll = self.agent.scroll.saturating_sub(5),
+            KeyCode::Char('K') | KeyCode::PageUp => {
+                self.agent.scroll = self.agent.scroll.saturating_sub(5)
+            }
             KeyCode::Char('Q') if self.agent.invoice().is_some() => self.agent.show_qr = true,
-            KeyCode::Esc if self.agent.paying => self.toast("Your wallet is paying: this can't be stopped here.", ToastKind::Warn),
+            KeyCode::Esc if self.agent.paying => self.toast(
+                "Your wallet is paying: this can't be stopped here.",
+                ToastKind::Warn,
+            ),
             KeyCode::Esc if self.agent.running => {
                 if let Some(h) = self.agent_handle.take() {
                     h.abort();
@@ -457,11 +533,17 @@ impl App {
             KeyCode::Char('D') => self.edit_agent_field(AgentField::DiscoverSite),
             KeyCode::Char('[') => {
                 self.agent.discover_max = self.agent.discover_max.saturating_sub(1).max(1);
-                self.toast(format!("Discover max per run: {}", self.agent.discover_max), ToastKind::Info);
+                self.toast(
+                    format!("Discover max per run: {}", self.agent.discover_max),
+                    ToastKind::Info,
+                );
             }
             KeyCode::Char(']') => {
                 self.agent.discover_max = (self.agent.discover_max + 1).min(10);
-                self.toast(format!("Discover max per run: {}", self.agent.discover_max), ToastKind::Info);
+                self.toast(
+                    format!("Discover max per run: {}", self.agent.discover_max),
+                    ToastKind::Info,
+                );
             }
             KeyCode::Char('r') if self.agent.view == AgentView::News => self.start_news_fetch(),
             KeyCode::Char('r') if self.agent.view == AgentView::Payments => {
@@ -471,7 +553,8 @@ impl App {
             }
             KeyCode::Down | KeyCode::Char('j') if self.agent.view == AgentView::News => {
                 if !self.agent.news_items.is_empty() {
-                    self.agent.news_selected = (self.agent.news_selected + 1).min(self.agent.news_items.len() - 1);
+                    self.agent.news_selected =
+                        (self.agent.news_selected + 1).min(self.agent.news_items.len() - 1);
                     self.agent.news_scroll = 0;
                 }
             }
@@ -495,7 +578,9 @@ impl App {
             },
             KeyCode::Char('P') => self.ask_to_publish(),
             KeyCode::Char('a') => {
-                self.agent.address.set_value(identity::address(&self.cfg).unwrap_or_default());
+                self.agent
+                    .address
+                    .set_value(identity::address(&self.cfg).unwrap_or_default());
                 self.edit_agent_field(AgentField::Address);
             }
             KeyCode::Char('n') => {
@@ -505,14 +590,21 @@ impl App {
                 };
                 // Terms were read for the other network.
                 self.agent.reply = None;
-                self.toast(format!("Payments use {}.", agent::money(self.agent.network)), ToastKind::Warn);
+                self.toast(
+                    format!("Payments use {}.", agent::money(self.agent.network)),
+                    ToastKind::Warn,
+                );
             }
             KeyCode::Down | KeyCode::Char('j') => self.agent.select(self.agent.selected + 1),
             KeyCode::Home => self.agent.select(0),
             KeyCode::End => self.agent.select(self.agent.tools.len().saturating_sub(1)),
-            KeyCode::Up | KeyCode::Char('k') => self.agent.select(self.agent.selected.saturating_sub(1)),
+            KeyCode::Up | KeyCode::Char('k') => {
+                self.agent.select(self.agent.selected.saturating_sub(1))
+            }
             KeyCode::Enter | KeyCode::Char('c') => self.start_agent_call(),
-            KeyCode::Char('i') if self.agent.order().is_some() => self.edit_agent_field(AgentField::Preimage),
+            KeyCode::Char('i') if self.agent.order().is_some() => {
+                self.edit_agent_field(AgentField::Preimage)
+            }
             KeyCode::Char('p') => {
                 if let Some((order, proof)) = self.agent.paid.clone() {
                     self.send_agent_proof(order, proof);
@@ -520,7 +612,10 @@ impl App {
                     if self.agent.wallet.is_some() {
                         self.open_modal(Modal::Pay(Box::new(order)));
                     } else {
-                        self.toast("Set LLM_PAY_COMMAND to pay from here, or use Q and i.", ToastKind::Warn);
+                        self.toast(
+                            "Set LLM_PAY_COMMAND to pay from here, or use Q and i.",
+                            ToastKind::Warn,
+                        );
                     }
                 } else {
                     self.toast("Nothing to pay: call a paid tool first.", ToastKind::Info);
@@ -529,5 +624,4 @@ impl App {
             _ => {}
         }
     }
-
 }

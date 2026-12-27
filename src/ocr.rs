@@ -1,5 +1,5 @@
-use crate::api::{format_summary, ApiClient, RunStats, StreamEvent};
-use anyhow::{bail, Result};
+use crate::api::{ApiClient, RunStats, StreamEvent, format_summary};
+use anyhow::{Result, bail};
 use base64::Engine;
 use image::{DynamicImage, GenericImageView, ImageFormat, Luma};
 use regex::Regex;
@@ -42,7 +42,9 @@ fn pick_vision_model(api: &ApiClient) -> Result<String> {
     if let Some(m) = vis.first() {
         return Ok(m.clone());
     }
-    bail!("No general vision model installed. Best for handwriting: llm add qwen3.6-35b --vision (or the lighter llm add qwen3.5-9b --vision), then restart llm start")
+    bail!(
+        "No general vision model installed. Best for handwriting: llm add qwen3.6-35b --vision (or the lighter llm add qwen3.5-9b --vision), then restart llm start"
+    )
 }
 
 fn pick_ocr_model(api: &ApiClient) -> Result<String> {
@@ -53,7 +55,9 @@ fn pick_ocr_model(api: &ApiClient) -> Result<String> {
         }
     }
     if rows.iter().any(|(id, _, _)| id.contains("glm-ocr")) {
-        bail!("GLM-OCR has no image part yet. Run: llm add glm-ocr --vision, then restart llm start");
+        bail!(
+            "GLM-OCR has no image part yet. Run: llm add glm-ocr --vision, then restart llm start"
+        );
     }
     bail!("GLM-OCR is not installed. Run: llm add glm-ocr")
 }
@@ -85,14 +89,26 @@ fn jpeg_exif_orientation(data: &[u8]) -> u16 {
             };
             let ru16 = |off: usize| -> Option<u16> {
                 let s = tiff.get(off..off + 2)?;
-                Some(if le { u16::from_le_bytes([s[0], s[1]]) } else { u16::from_be_bytes([s[0], s[1]]) })
+                Some(if le {
+                    u16::from_le_bytes([s[0], s[1]])
+                } else {
+                    u16::from_be_bytes([s[0], s[1]])
+                })
             };
             let ru32 = |off: usize| -> Option<u32> {
                 let s = tiff.get(off..off + 4)?;
-                Some(if le { u32::from_le_bytes([s[0], s[1], s[2], s[3]]) } else { u32::from_be_bytes([s[0], s[1], s[2], s[3]]) })
+                Some(if le {
+                    u32::from_le_bytes([s[0], s[1], s[2], s[3]])
+                } else {
+                    u32::from_be_bytes([s[0], s[1], s[2], s[3]])
+                })
             };
-            let Some(ifd_off) = ru32(4).map(|x| x as usize) else { return 1 };
-            let Some(count) = ru16(ifd_off).map(|x| x as usize) else { return 1 };
+            let Some(ifd_off) = ru32(4).map(|x| x as usize) else {
+                return 1;
+            };
+            let Some(count) = ru16(ifd_off).map(|x| x as usize) else {
+                return 1;
+            };
             for idx in 0..count {
                 let entry = ifd_off + 2 + idx * 12;
                 if ru16(entry) == Some(0x0112) {
@@ -165,7 +181,9 @@ fn find_columns(im: &DynamicImage) -> Vec<f64> {
         return Vec::new();
     }
     let thumb: image::ImageBuffer<Luma<u8>, Vec<u8>> = if ow > 1000 || oh > 1000 {
-        DynamicImage::ImageLuma8(gray).thumbnail(1000, 1000).to_luma8()
+        DynamicImage::ImageLuma8(gray)
+            .thumbnail(1000, 1000)
+            .to_luma8()
     } else {
         gray
     };
@@ -189,7 +207,11 @@ fn find_columns(im: &DynamicImage) -> Vec<f64> {
         row_pref[0] = 0;
         let off = y * w;
         for x in 0..w {
-            let is_ink = if a[off + x] < paper[off + x] - 40.0 { 1 } else { 0 };
+            let is_ink = if a[off + x] < paper[off + x] - 40.0 {
+                1
+            } else {
+                0
+            };
             row_pref[x + 1] = row_pref[x] + is_ink;
         }
         for i in 0..num_x {
@@ -199,7 +221,10 @@ fn find_columns(im: &DynamicImage) -> Vec<f64> {
             }
         }
     }
-    let busy: Vec<f64> = busy_counts.iter().map(|&c| c as f64 / nrows as f64).collect();
+    let busy: Vec<f64> = busy_counts
+        .iter()
+        .map(|&c| c as f64 / nrows as f64)
+        .collect();
     let xs: Vec<f64> = (0..num_x).map(|i| (i + half) as f64 / w as f64).collect();
 
     let mut mid: Vec<f64> = busy
@@ -232,7 +257,11 @@ fn find_columns(im: &DynamicImage) -> Vec<f64> {
                 if xs[i - 1] - xs[st] >= 0.02 {
                     let x = (xs[st] + xs[i - 1]) / 2.0;
                     let rounded = (x * 1000.0).round() / 1000.0;
-                    if cuts.last().map(|&last| rounded - last > 0.2).unwrap_or(true) {
+                    if cuts
+                        .last()
+                        .map(|&last| rounded - last > 0.2)
+                        .unwrap_or(true)
+                    {
                         cuts.push(rounded);
                     }
                 }
@@ -266,7 +295,8 @@ fn prepare_parts_with_notice(
         "auto" | "" => {
             let found = find_columns(&im);
             if !found.is_empty() {
-                let pcts: Vec<String> = found.iter().map(|x| format!("{:.0}%", x * 100.0)).collect();
+                let pcts: Vec<String> =
+                    found.iter().map(|x| format!("{:.0}%", x * 100.0)).collect();
                 notice = Some(format!(
                     "Found {} columns (cut at {} of the width; change with --split, or --split none)",
                     found.len() + 1,
@@ -311,7 +341,12 @@ fn prepare_parts_with_notice(
     Ok((out, notice))
 }
 
-fn prepare_parts(path: &Path, crop: Option<&str>, split: &str, max_side: u32) -> Result<Vec<(Vec<u8>, &'static str)>> {
+fn prepare_parts(
+    path: &Path,
+    crop: Option<&str>,
+    split: &str,
+    max_side: u32,
+) -> Result<Vec<(Vec<u8>, &'static str)>> {
     let (parts, notice) = prepare_parts_with_notice(path, crop, split, max_side)?;
     if let Some(msg) = notice {
         eprintln!("{msg}");
@@ -322,9 +357,14 @@ fn prepare_parts(path: &Path, crop: Option<&str>, split: &str, max_side: u32) ->
 #[derive(Debug, Clone)]
 pub enum OcrEvent {
     Notice(String),
-    ColumnStart { index: usize, total: usize },
+    ColumnStart {
+        index: usize,
+        total: usize,
+    },
     Stream(StreamEvent),
-    ColumnDone { stats: RunStats },
+    ColumnDone {
+        stats: RunStats,
+    },
     Done {
         stuck: bool,
         saved_path: Option<String>,
@@ -392,7 +432,10 @@ pub async fn run_ocr_streaming(
     let total = parts.len();
 
     for (i, (data, mime)) in parts.iter().enumerate() {
-        let _ = tx.send(OcrEvent::ColumnStart { index: i + 1, total });
+        let _ = tx.send(OcrEvent::ColumnStart {
+            index: i + 1,
+            total,
+        });
         let b64 = base64::engine::general_purpose::STANDARD.encode(data);
         let url = format!("data:{mime};base64,{b64}");
         let mut body = json!({
@@ -429,7 +472,11 @@ pub async fn run_ocr_streaming(
         });
         let t1 = fence_start.replace(raw_text.trim(), "").to_string();
         let clean = fence_end.replace(&t1, "").to_string();
-        let pred_n = stats.timings.get("predicted_n").and_then(|v| v.as_u64()).unwrap_or(0);
+        let pred_n = stats
+            .timings
+            .get("predicted_n")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
         stuck |= has_repeat_loop(&clean) || pred_n >= max_tokens;
         texts.push(clean);
     }
@@ -445,16 +492,16 @@ pub async fn run_ocr_streaming(
         fs::write(out_path, &full)?;
         saved_path = Some(out_path.to_string());
     }
-    let _ = tx.send(OcrEvent::Done {
-        stuck,
-        saved_path,
-    });
+    let _ = tx.send(OcrEvent::Done { stuck, saved_path });
     Ok(())
 }
 
 fn has_repeat_loop(text: &str) -> bool {
     let chars: Vec<char> = text.chars().collect();
-    let tail: String = chars.iter().skip(chars.len().saturating_sub(2000)).collect();
+    let tail: String = chars
+        .iter()
+        .skip(chars.len().saturating_sub(2000))
+        .collect();
     let t = tail.trim_end();
     let tc: Vec<char> = t.chars().collect();
     let n = tc.len();
@@ -559,7 +606,11 @@ pub async fn cmd_ocr(
         eprintln!("{}", format_summary(&stats, true));
         let t1 = fence_start.replace(raw_text.trim(), "").to_string();
         let clean = fence_end.replace(&t1, "").to_string();
-        let pred_n = stats.timings.get("predicted_n").and_then(|v| v.as_u64()).unwrap_or(0);
+        let pred_n = stats
+            .timings
+            .get("predicted_n")
+            .and_then(|v| v.as_u64())
+            .unwrap_or(0);
         stuck |= has_repeat_loop(&clean) || pred_n >= max_tokens;
         texts.push(clean);
     }
@@ -580,7 +631,10 @@ pub async fn cmd_ocr(
             );
         }
         fs::write(out_path, full)?;
-        let fname = Path::new(out_path).file_name().unwrap_or_default().to_string_lossy();
+        let fname = Path::new(out_path)
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy();
         if out_path.ends_with(".tex") {
             eprintln!("Saved to {out_path} (compile with: pdflatex {fname})");
         } else {

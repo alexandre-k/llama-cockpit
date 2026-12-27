@@ -2,11 +2,11 @@ use crate::show::{ActivitySummary, ConversationDetail};
 use crate::tui::text::{truncate_display, wrap_text};
 use crate::tui::ui::{ACCENT, ERR, FG, MUTED, OK, WARN};
 use crate::watch::{ErrorEntry, WatchEntry, WatchEntryKind};
+use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, List, ListItem, ListState, Paragraph, Wrap};
-use ratatui::Frame;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LogsSubView {
@@ -153,12 +153,20 @@ fn render_watch(f: &mut Frame, area: Rect, state: &LogsState) {
         .highlight_style(Style::default().add_modifier(Modifier::REVERSED));
 
     let mut ls = ListState::default();
-    ls.select(Some(state.watch_selected.min(state.watch_entries.len().saturating_sub(1))));
+    ls.select(Some(
+        state
+            .watch_selected
+            .min(state.watch_entries.len().saturating_sub(1)),
+    ));
     f.render_stateful_widget(list, area, &mut ls);
 }
 
 fn render_errors(f: &mut Frame, area: Rect, state: &LogsState) {
-    let w_badge = if state.errors_watch { "watch: ON" } else { "watch: off" };
+    let w_badge = if state.errors_watch {
+        "watch: ON"
+    } else {
+        "watch: off"
+    };
     let block = Block::default()
         .title(format!(
             " Errors (last {} · {w_badge} · +/- limit · W watch · r refresh) ",
@@ -198,14 +206,23 @@ fn render_errors(f: &mut Frame, area: Rect, state: &LogsState) {
                 Style::default().fg(ERR).add_modifier(Modifier::BOLD),
             ),
         ]));
-        for l in wrap_text(&format!("Server said: {}", err.explanation.server_said), wrap_w) {
-            lines.push(Line::from(Span::styled(format!("   {l}"), Style::default().fg(MUTED))));
+        for l in wrap_text(
+            &format!("Server said: {}", err.explanation.server_said),
+            wrap_w,
+        ) {
+            lines.push(Line::from(Span::styled(
+                format!("   {l}"),
+                Style::default().fg(MUTED),
+            )));
         }
         for l in wrap_text(&format!("Why: {}", err.explanation.why), wrap_w) {
             lines.push(Line::from(format!("   {l}")));
         }
         for l in wrap_text(&format!("Fix: {}", err.explanation.fix), wrap_w) {
-            lines.push(Line::from(Span::styled(format!("   {l}"), Style::default().fg(ACCENT))));
+            lines.push(Line::from(Span::styled(
+                format!("   {l}"),
+                Style::default().fg(ACCENT),
+            )));
         }
         lines.push(Line::from(""));
     }
@@ -229,10 +246,17 @@ fn render_history(f: &mut Frame, area: Rect, state: &LogsState) {
     } else {
         [Constraint::Percentage(38), Constraint::Percentage(62)]
     };
-    let panes = Layout::default().direction(dir).constraints(constraints).split(area);
+    let panes = Layout::default()
+        .direction(dir)
+        .constraints(constraints)
+        .split(area);
 
     let list_border = if !state.detail_focus { ACCENT } else { MUTED };
-    let f_tag = if state.show_follow { "follow:ON" } else { "follow:off" };
+    let f_tag = if state.show_follow {
+        "follow:ON"
+    } else {
+        "follow:off"
+    };
     let list_block = Block::default()
         .title(format!(" Requests ({f_tag} · F/r/g/G) "))
         .borders(Borders::ALL)
@@ -258,7 +282,11 @@ fn render_history(f: &mut Frame, area: Rect, state: &LogsState) {
             .conversations
             .iter()
             .map(|c| {
-                let (mark, col) = if c.status < 400 { ("✓", OK) } else { ("✗", ERR) };
+                let (mark, col) = if c.status < 400 {
+                    ("✓", OK)
+                } else {
+                    ("✗", ERR)
+                };
                 let s = format!(
                     "#{id} {} {} · {}s",
                     c.time,
@@ -277,13 +305,25 @@ fn render_history(f: &mut Frame, area: Rect, state: &LogsState) {
             .highlight_style(Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
             .highlight_symbol("▸ ");
         let mut ls = ListState::default();
-        ls.select(Some(state.conv_selected.min(state.conversations.len().saturating_sub(1))));
+        ls.select(Some(
+            state
+                .conv_selected
+                .min(state.conversations.len().saturating_sub(1)),
+        ));
         f.render_stateful_widget(list, panes[0], &mut ls);
     }
 
     let detail_border = if state.detail_focus { ACCENT } else { MUTED };
-    let h_tag = if state.show_history { "H:all" } else { "H:last" };
-    let r_tag = if state.show_reasoning { "R:on" } else { "R:off" };
+    let h_tag = if state.show_history {
+        "H:all"
+    } else {
+        "H:last"
+    };
+    let r_tag = if state.show_reasoning {
+        "R:on"
+    } else {
+        "R:off"
+    };
     let detail_block = Block::default()
         .title(format!(" Detail ({h_tag} · {r_tag} · Space focus) "))
         .borders(Borders::ALL)
@@ -308,12 +348,22 @@ fn render_history(f: &mut Frame, area: Rect, state: &LogsState) {
             format!("{} #{}", if s.status < 400 { "✓" } else { "✗" }, s.id),
             Style::default().fg(mark_col).add_modifier(Modifier::BOLD),
         ),
-        Span::styled(format!(" {} {} · ", s.time, s.src), Style::default().fg(MUTED)),
-        Span::styled(s.model.clone(), Style::default().add_modifier(Modifier::BOLD)),
+        Span::styled(
+            format!(" {} {} · ", s.time, s.src),
+            Style::default().fg(MUTED),
+        ),
+        Span::styled(
+            s.model.clone(),
+            Style::default().add_modifier(Modifier::BOLD),
+        ),
         Span::raw(format!(
             " · in {} · out {} · {:.1}s",
-            s.input_tokens.map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
-            s.output_tokens.map(|n| n.to_string()).unwrap_or_else(|| "?".into()),
+            s.input_tokens
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "?".into()),
+            s.output_tokens
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "?".into()),
             s.duration_s
         )),
     ]));
@@ -342,7 +392,10 @@ fn render_history(f: &mut Frame, area: Rect, state: &LogsState) {
         };
         if !state.show_history && d.messages.len() > 1 {
             lines.push(Line::from(Span::styled(
-                format!("  ({} earlier messages hidden — press H to show)", d.messages.len() - 1),
+                format!(
+                    "  ({} earlier messages hidden — press H to show)",
+                    d.messages.len() - 1
+                ),
                 Style::default().fg(MUTED),
             )));
         }
@@ -358,10 +411,16 @@ fn render_history(f: &mut Frame, area: Rect, state: &LogsState) {
                 Style::default().fg(role_col).add_modifier(Modifier::BOLD),
             )));
             if m.body.is_empty() {
-                lines.push(Line::from(Span::styled("    (empty)", Style::default().fg(MUTED))));
+                lines.push(Line::from(Span::styled(
+                    "    (empty)",
+                    Style::default().fg(MUTED),
+                )));
             } else {
                 for l in wrap_text(&m.body, wrap_w) {
-                    lines.push(Line::from(Span::styled(format!("    {l}"), Style::default().fg(role_col))));
+                    lines.push(Line::from(Span::styled(
+                        format!("    {l}"),
+                        Style::default().fg(role_col),
+                    )));
                 }
             }
         }
@@ -373,11 +432,17 @@ fn render_history(f: &mut Frame, area: Rect, state: &LogsState) {
                     Style::default().fg(MUTED).add_modifier(Modifier::BOLD),
                 )));
                 for l in wrap_text(&d.reasoning, wrap_w) {
-                    lines.push(Line::from(Span::styled(format!("    {l}"), Style::default().fg(MUTED))));
+                    lines.push(Line::from(Span::styled(
+                        format!("    {l}"),
+                        Style::default().fg(MUTED),
+                    )));
                 }
             } else {
                 lines.push(Line::from(Span::styled(
-                    format!("  (reasoning hidden: {} chars — press R to show)", d.reasoning.chars().count()),
+                    format!(
+                        "  (reasoning hidden: {} chars — press R to show)",
+                        d.reasoning.chars().count()
+                    ),
                     Style::default().fg(MUTED),
                 )));
             }
@@ -388,7 +453,10 @@ fn render_history(f: &mut Frame, area: Rect, state: &LogsState) {
             Style::default().fg(OK).add_modifier(Modifier::BOLD),
         )));
         if d.answer.is_empty() {
-            lines.push(Line::from(Span::styled("    (no text)", Style::default().fg(MUTED))));
+            lines.push(Line::from(Span::styled(
+                "    (no text)",
+                Style::default().fg(MUTED),
+            )));
         } else {
             for l in wrap_text(&d.answer, wrap_w) {
                 lines.push(Line::from(format!("    {l}")));

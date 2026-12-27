@@ -52,7 +52,9 @@ impl AgentMetrics {
             let _ = writeln!(out, "llama_cockpit_wallet_balance_sats {bal}");
         }
 
-        out.push_str("# HELP llama_cockpit_sats_spent_total Total satoshis spent by protocol and kind.\n");
+        out.push_str(
+            "# HELP llama_cockpit_sats_spent_total Total satoshis spent by protocol and kind.\n",
+        );
         out.push_str("# TYPE llama_cockpit_sats_spent_total counter\n");
         for ((protocol, kind), total) in &g.sats_spent_total {
             let _ = writeln!(
@@ -84,7 +86,10 @@ fn esc(s: &str) -> String {
 }
 
 /// Bind and spawn the Prometheus `/metrics` HTTP server on `addr`.
-pub async fn spawn_metrics_server(addr: &str, metrics: Arc<AgentMetrics>) -> Result<SocketAddr, String> {
+pub async fn spawn_metrics_server(
+    addr: &str,
+    metrics: Arc<AgentMetrics>,
+) -> Result<SocketAddr, String> {
     let listener = TcpListener::bind(addr)
         .await
         .map_err(|e| format!("Failed to bind LLM_AGENT_METRICS_ADDR '{addr}': {e}"))?;
@@ -102,9 +107,17 @@ pub async fn spawn_metrics_server(addr: &str, metrics: Arc<AgentMetrics>) -> Res
                 let first_line = req.lines().next().unwrap_or("");
                 let is_metrics = first_line.starts_with("GET /metrics ");
                 let (status, content_type, body) = if is_metrics {
-                    ("200 OK", "text/plain; version=0.0.4; charset=utf-8", metrics.render_prometheus())
+                    (
+                        "200 OK",
+                        "text/plain; version=0.0.4; charset=utf-8",
+                        metrics.render_prometheus(),
+                    )
                 } else {
-                    ("404 Not Found", "text/plain; charset=utf-8", "not found\n".to_string())
+                    (
+                        "404 Not Found",
+                        "text/plain; charset=utf-8",
+                        "not found\n".to_string(),
+                    )
                 };
                 let resp = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",

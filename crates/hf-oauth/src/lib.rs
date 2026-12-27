@@ -7,13 +7,13 @@
 //! 3. `$HF_HOME/token` or `~/.cache/huggingface/token`
 //! 4. Unauthenticated
 
-use anyhow::{bail, Result};
-use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64_URL;
+use anyhow::{Result, bail};
 use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64_URL;
 use rand::RngCore;
 use reqwest::Url;
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
@@ -252,7 +252,9 @@ pub async fn prepare_pkce_login(
             device_authorization_endpoint: oidc.device_authorization_endpoint,
             redirect_uri: Some(redirect_uri.clone()),
         }
-    } else if let Some(c) = cached.filter(|c| c.redirect_uri.as_deref() == Some(redirect_uri.as_str())) {
+    } else if let Some(c) =
+        cached.filter(|c| c.redirect_uri.as_deref() == Some(redirect_uri.as_str()))
+    {
         c
     } else {
         register_dynamic_client(home, base, &redirect_uri).await?
@@ -610,7 +612,8 @@ pub async fn resolve_token(home: &Path) -> Option<String> {
         if valid {
             return Some(stored.access_token);
         }
-        let effective_cid = hf_client_id().or_else(|| load_stored_client(home).map(|c| c.client_id));
+        let effective_cid =
+            hf_client_id().or_else(|| load_stored_client(home).map(|c| c.client_id));
         if let (Some(rt), Some(cid)) = (stored.refresh_token.as_deref(), effective_cid) {
             if let Some(refreshed) = refresh_stored_token(home, &hf_base(), &cid, rt).await {
                 return Some(refreshed.access_token);
@@ -649,7 +652,10 @@ pub fn connection_status(home: &Path) -> String {
         }
         return "Connected (hf-token.json)".into();
     }
-    if std::env::var("HF_TOKEN").ok().is_some_and(|s| !s.trim().is_empty()) {
+    if std::env::var("HF_TOKEN")
+        .ok()
+        .is_some_and(|s| !s.trim().is_empty())
+    {
         return "Connected (HF_TOKEN)".into();
     }
     let cache_tok_path = std::env::var("HF_HOME")
@@ -684,18 +690,28 @@ mod tests {
 
     #[test]
     fn test_is_hf_auth_host_strips_cdn_and_third_party() {
-        assert!(is_hf_auth_host(&Url::parse("https://huggingface.co/model.gguf").unwrap()));
-        assert!(is_hf_auth_host(&Url::parse("https://cdn-lfs.huggingface.co/file").unwrap()));
+        assert!(is_hf_auth_host(
+            &Url::parse("https://huggingface.co/model.gguf").unwrap()
+        ));
+        assert!(is_hf_auth_host(
+            &Url::parse("https://cdn-lfs.huggingface.co/file").unwrap()
+        ));
         assert!(is_hf_auth_host(&Url::parse("https://hf.co/model").unwrap()));
-        assert!(!is_hf_auth_host(&Url::parse("https://xethub.hf.co/blob").unwrap()));
-        assert!(!is_hf_auth_host(&Url::parse("https://s3.amazonaws.com/bucket/file").unwrap()));
-        assert!(!is_hf_auth_host(&Url::parse("http://huggingface.co/insecure").unwrap()));
+        assert!(!is_hf_auth_host(
+            &Url::parse("https://xethub.hf.co/blob").unwrap()
+        ));
+        assert!(!is_hf_auth_host(
+            &Url::parse("https://s3.amazonaws.com/bucket/file").unwrap()
+        ));
+        assert!(!is_hf_auth_host(
+            &Url::parse("http://huggingface.co/insecure").unwrap()
+        ));
     }
 
     #[tokio::test]
     async fn test_hf_device_flow_polling_persistence_and_refresh() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -751,7 +767,9 @@ mod tests {
         let dc = start_device_flow(&base, "pub-client-1").await.unwrap();
         assert_eq!(dc.user_code, "ABCD-1234");
 
-        let stored = poll_device_token(home, &base, "pub-client-1", &dc).await.unwrap();
+        let stored = poll_device_token(home, &base, "pub-client-1", &dc)
+            .await
+            .unwrap();
         assert_eq!(stored.access_token, "hf_initial_tok");
         assert_eq!(stored.username.as_deref(), Some("alice_hf"));
         assert_eq!(connection_status(home), "Connected as @alice_hf");
@@ -759,7 +777,11 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(token_path(home)).unwrap().permissions().mode() & 0o777;
+            let mode = std::fs::metadata(token_path(home))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
             assert_eq!(mode, 0o600, "hf-token.json must be 0600");
         }
 
@@ -784,7 +806,8 @@ mod tests {
                 let n = s.read(&mut buf).await.unwrap_or(0);
                 let req = String::from_utf8_lossy(&buf[..n]).to_string();
                 let first = req.lines().next().unwrap_or("");
-                let (status, body) = if first.starts_with("GET /.well-known/openid-configuration ") {
+                let (status, body) = if first.starts_with("GET /.well-known/openid-configuration ")
+                {
                     (
                         "200 OK",
                         json!({
@@ -798,7 +821,10 @@ mod tests {
                 } else if first.starts_with("POST /oauth/register ") {
                     assert!(req.contains("llama-cockpit"));
                     assert!(req.contains(r#""token_endpoint_auth_method":"none""#));
-                    ("201 Created", r#"{"client_id":"dyn_client_7591"}"#.to_string())
+                    (
+                        "201 Created",
+                        r#"{"client_id":"dyn_client_7591"}"#.to_string(),
+                    )
                 } else if first.starts_with("POST /oauth/token ") {
                     assert!(req.contains("grant_type=authorization_code"));
                     assert!(req.contains("client_id=dyn_client_7591"));
@@ -831,7 +857,11 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let client_mode = std::fs::metadata(client_path(home)).unwrap().permissions().mode() & 0o777;
+            let client_mode = std::fs::metadata(client_path(home))
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
             assert_eq!(client_mode, 0o600);
         }
 

@@ -1,15 +1,17 @@
 use crate::agent::guardrails::{AuditEntry, SpendTracker};
 use crate::agent::metrics::AgentMetrics;
-use crate::agent::{self, Ask, AutoDecision, Client, NewsItem, Order, Proof, Reply, Settings, Tool};
+use crate::agent::{
+    self, Ask, AutoDecision, Client, NewsItem, Order, Proof, Reply, Settings, Tool,
+};
 use crate::identity::{self, IdentityStatus, Signing};
-use crate::tui::text::{truncate_display, wrap_text, TextInput};
+use crate::tui::text::{TextInput, truncate_display, wrap_text};
 use crate::tui::ui::{ACCENT, ERR, FG, MUTED, OK, WARN};
 use mcp_open_access::x402_lightning::Network;
+use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph};
-use ratatui::Frame;
 use std::path::Path;
 use std::sync::Arc;
 
@@ -199,16 +201,39 @@ fn money_color(n: Network) -> Color {
 pub fn render(f: &mut Frame, area: Rect, state: &AgentState, editing: bool, spinner: char) {
     let rows = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(1), Constraint::Length(3), Constraint::Length(9), Constraint::Min(5)])
+        .constraints([
+            Constraint::Length(1),
+            Constraint::Length(3),
+            Constraint::Length(9),
+            Constraint::Min(5),
+        ])
         .split(area);
     render_view_bar(f, rows[0], state);
     render_header(f, rows[1], state, editing, spinner);
     if state.view == AgentView::News {
-        render_news(f, Rect::new(rows[2].x, rows[2].y, rows[2].width, rows[2].height + rows[3].height), state);
+        render_news(
+            f,
+            Rect::new(
+                rows[2].x,
+                rows[2].y,
+                rows[2].width,
+                rows[2].height + rows[3].height,
+            ),
+            state,
+        );
         return;
     }
     if state.view == AgentView::Payments {
-        render_payments(f, Rect::new(rows[2].x, rows[2].y, rows[2].width, rows[2].height + rows[3].height), state);
+        render_payments(
+            f,
+            Rect::new(
+                rows[2].x,
+                rows[2].y,
+                rows[2].width,
+                rows[2].height + rows[3].height,
+            ),
+            state,
+        );
         return;
     }
     let cols = Layout::default()
@@ -223,7 +248,10 @@ pub fn render(f: &mut Frame, area: Rect, state: &AgentState, editing: bool, spin
 fn render_view_bar(f: &mut Frame, area: Rect, state: &AgentState) {
     let item = |label: &str, active: bool| {
         if active {
-            Span::styled(format!(" [{label}] "), Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))
+            Span::styled(
+                format!(" [{label}] "),
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            )
         } else {
             Span::styled(format!("  {label}  "), Style::default().fg(MUTED))
         }
@@ -234,7 +262,11 @@ fn render_view_bar(f: &mut Frame, area: Rect, state: &AgentState) {
         item("Payment Log", state.view == AgentView::Payments),
         Span::styled("  w: view · L: log  ·  ", Style::default().fg(MUTED)),
         Span::styled(
-            format!("d: discover {} (max {})  ·  D: site  ·  [/]: max", truncate_display(state.discover_site.value(), 20), state.discover_max),
+            format!(
+                "d: discover {} (max {})  ·  D: site  ·  [/]: max",
+                truncate_display(state.discover_site.value(), 20),
+                state.discover_max
+            ),
             Style::default().fg(MUTED),
         ),
     ]);
@@ -259,7 +291,10 @@ fn render_news(f: &mut Frame, area: Rect, state: &AgentState) {
         let hint = if let Some(err) = &state.error {
             Line::from(Span::styled(format!(" {err}"), Style::default().fg(ERR)))
         } else {
-            Line::from(Span::styled(" Press r to load front-page news (auto-tips within guardrails).", Style::default().fg(MUTED)))
+            Line::from(Span::styled(
+                " Press r to load front-page news (auto-tips within guardrails).",
+                Style::default().fg(MUTED),
+            ))
         };
         f.render_widget(Paragraph::new(hint).block(list_block), cols[0]);
     } else {
@@ -285,24 +320,41 @@ fn render_news(f: &mut Frame, area: Rect, state: &AgentState) {
     let width = inner.width.max(10) as usize;
     if let Some(sel) = state.news_items.get(state.news_selected) {
         for l in wrap_text(&sel.title, width) {
-            lines.push(Line::from(Span::styled(l, Style::default().fg(ACCENT).add_modifier(Modifier::BOLD))));
+            lines.push(Line::from(Span::styled(
+                l,
+                Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+            )));
         }
         if !sel.meta.is_empty() {
-            lines.push(Line::from(Span::styled(sel.meta.clone(), Style::default().fg(MUTED))));
+            lines.push(Line::from(Span::styled(
+                sel.meta.clone(),
+                Style::default().fg(MUTED),
+            )));
         }
         lines.push(Line::from(""));
     }
     let body_text = state
         .news_article
         .as_deref()
-        .or_else(|| state.news_items.get(state.news_selected).and_then(|n| n.body.as_deref()))
+        .or_else(|| {
+            state
+                .news_items
+                .get(state.news_selected)
+                .and_then(|n| n.body.as_deref())
+        })
         .or_else(|| state.reply.as_ref().map(|r| r.text.as_str()))
         .unwrap_or("Select a story and press Enter to read.");
     for l in wrap_text(body_text, width) {
         lines.push(Line::from(Span::styled(l, Style::default().fg(FG))));
     }
-    let top = state.news_scroll.min(lines.len().saturating_sub(inner.height as usize));
-    let view: Vec<Line> = lines.into_iter().skip(top).take(inner.height as usize).collect();
+    let top = state
+        .news_scroll
+        .min(lines.len().saturating_sub(inner.height as usize));
+    let view: Vec<Line> = lines
+        .into_iter()
+        .skip(top)
+        .take(inner.height as usize)
+        .collect();
     f.render_widget(Paragraph::new(view), inner);
 }
 
@@ -323,7 +375,11 @@ fn render_payments(f: &mut Frame, area: Rect, state: &AgentState) {
     for entry in &state.payment_log {
         let col = if entry.decision == "paid" { OK } else { WARN };
         let ts = entry.ts.get(..19).unwrap_or(&entry.ts).replace('T', " ");
-        let reason = entry.reason.as_deref().map(|r| format!(" — {r}")).unwrap_or_default();
+        let reason = entry
+            .reason
+            .as_deref()
+            .map(|r| format!(" — {r}"))
+            .unwrap_or_default();
         let text = format!(
             "{ts}  [{}] {} {} · {} sats · {}@{}{} (day: {} sats)",
             entry.decision.to_uppercase(),
@@ -339,8 +395,14 @@ fn render_payments(f: &mut Frame, area: Rect, state: &AgentState) {
             lines.push(Line::from(Span::styled(l, Style::default().fg(col))));
         }
     }
-    let top = state.payment_scroll.min(lines.len().saturating_sub(inner.height as usize));
-    let view: Vec<Line> = lines.into_iter().skip(top).take(inner.height as usize).collect();
+    let top = state
+        .payment_scroll
+        .min(lines.len().saturating_sub(inner.height as usize));
+    let view: Vec<Line> = lines
+        .into_iter()
+        .skip(top)
+        .take(inner.height as usize)
+        .collect();
     f.render_widget(Paragraph::new(view), inner);
 }
 
@@ -357,7 +419,10 @@ fn render_input(f: &mut Frame, area: Rect, label: &str, input: &TextInput, editi
     }
     let line = Line::from(vec![
         Span::styled(label.to_string(), Style::default().fg(MUTED)),
-        Span::styled(truncate_display(&value, room), Style::default().fg(if editing { ACCENT } else { FG })),
+        Span::styled(
+            truncate_display(&value, room),
+            Style::default().fg(if editing { ACCENT } else { FG }),
+        ),
     ]);
     f.render_widget(Paragraph::new(line), area);
     if editing {
@@ -367,38 +432,75 @@ fn render_input(f: &mut Frame, area: Rect, label: &str, input: &TextInput, editi
 
 fn render_header(f: &mut Frame, area: Rect, state: &AgentState, editing: bool, spinner: char) {
     let [site, info, auto_bar] = [0, 1, 2].map(|y| Rect::new(area.x, area.y + y, area.width, 1));
-    render_input(f, site, " Site:  ", &state.site, editing && state.field == AgentField::Site);
+    render_input(
+        f,
+        site,
+        " Site:  ",
+        &state.site,
+        editing && state.field == AgentField::Site,
+    );
     let bold = Modifier::BOLD;
     let mut spans = vec![
         Span::styled(" Money: ", Style::default().fg(MUTED)),
-        Span::styled(agent::money(state.network), Style::default().fg(money_color(state.network)).add_modifier(bold)),
+        Span::styled(
+            agent::money(state.network),
+            Style::default()
+                .fg(money_color(state.network))
+                .add_modifier(bold),
+        ),
         Span::styled("  ·  ", Style::default().fg(MUTED)),
     ];
     if state.running {
-        spans.push(Span::styled(format!("{spinner} {}", state.status), Style::default().fg(WARN)));
+        spans.push(Span::styled(
+            format!("{spinner} {}", state.status),
+            Style::default().fg(WARN),
+        ));
     } else {
         let col = match state.signing {
             Signing::Off => MUTED,
             Signing::On => OK,
             Signing::Bad => WARN,
         };
-        spans.push(Span::styled(format!("calls: {}", state.signing.words()), Style::default().fg(col)));
+        spans.push(Span::styled(
+            format!("calls: {}", state.signing.words()),
+            Style::default().fg(col),
+        ));
         spans.push(Span::styled("  ·  ", Style::default().fg(MUTED)));
         let wallet = state.wallet.as_ref().map_or("wallet: by hand".into(), |w| {
-            format!("wallet: {}", w.split_whitespace().next().and_then(|p| p.rsplit('/').next()).unwrap_or(""))
+            format!(
+                "wallet: {}",
+                w.split_whitespace()
+                    .next()
+                    .and_then(|p| p.rsplit('/').next())
+                    .unwrap_or("")
+            )
         });
         spans.push(Span::styled(wallet, Style::default().fg(MUTED)));
     }
     f.render_widget(Paragraph::new(Line::from(spans)), info);
 
     let g = &state.settings.guardrails;
-    let tip_badge = if g.auto_tip { "AUTO-TIP ON" } else { "AUTO-TIP OFF" };
-    let p402_badge = if g.auto_pay_402 { "AUTO-402 ON" } else { "AUTO-402 OFF" };
+    let tip_badge = if g.auto_tip {
+        "AUTO-TIP ON"
+    } else {
+        "AUTO-TIP OFF"
+    };
+    let p402_badge = if g.auto_pay_402 {
+        "AUTO-402 ON"
+    } else {
+        "AUTO-402 OFF"
+    };
     let mut auto_spans = vec![
         Span::styled(" ", Style::default()),
-        Span::styled(tip_badge, Style::default().fg(if g.auto_tip { OK } else { MUTED })),
+        Span::styled(
+            tip_badge,
+            Style::default().fg(if g.auto_tip { OK } else { MUTED }),
+        ),
         Span::styled(" · ", Style::default().fg(MUTED)),
-        Span::styled(p402_badge, Style::default().fg(if g.auto_pay_402 { OK } else { MUTED })),
+        Span::styled(
+            p402_badge,
+            Style::default().fg(if g.auto_pay_402 { OK } else { MUTED }),
+        ),
         Span::styled(
             format!(
                 " · Sess {}/{} · Day {}/{} sats",
@@ -411,7 +513,10 @@ fn render_header(f: &mut Frame, area: Rect, state: &AgentState, editing: bool, s
         ),
     ];
     if let Some(bal) = state.balance_sats {
-        auto_spans.push(Span::styled(format!(" · Bal {bal} sats"), Style::default().fg(ACCENT)));
+        auto_spans.push(Span::styled(
+            format!(" · Bal {bal} sats"),
+            Style::default().fg(ACCENT),
+        ));
     }
     if let Some(dec) = &state.last_decision {
         let col = if dec.decision == "paid" { OK } else { WARN };
@@ -429,13 +534,19 @@ fn render_header(f: &mut Frame, area: Rect, state: &AgentState, editing: bool, s
 }
 
 fn panel(title: &str) -> Block<'_> {
-    Block::default().title(title).borders(Borders::ALL).border_style(Style::default().fg(MUTED))
+    Block::default()
+        .title(title)
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(MUTED))
 }
 
 fn render_tools(f: &mut Frame, area: Rect, state: &AgentState) {
     let block = panel(" Tools (r: load) ");
     if state.tools.is_empty() {
-        let hint = Line::from(Span::styled(" Press r to ask the site for its tools.", Style::default().fg(MUTED)));
+        let hint = Line::from(Span::styled(
+            " Press r to ask the site for its tools.",
+            Style::default().fg(MUTED),
+        ));
         f.render_widget(Paragraph::new(hint).block(block), area);
         return;
     }
@@ -445,9 +556,15 @@ fn render_tools(f: &mut Frame, area: Rect, state: &AgentState) {
         .iter()
         .map(|t| {
             let name = truncate_display(&t.name, 20);
-            let price = truncate_display(t.price.as_deref().unwrap_or("free"), width.saturating_sub(21));
+            let price = truncate_display(
+                t.price.as_deref().unwrap_or("free"),
+                width.saturating_sub(21),
+            );
             let col = if t.price.is_some() { WARN } else { MUTED };
-            ListItem::new(Line::from(vec![Span::raw(format!("{name:<21}")), Span::styled(price, Style::default().fg(col))]))
+            ListItem::new(Line::from(vec![
+                Span::raw(format!("{name:<21}")),
+                Span::styled(price, Style::default().fg(col)),
+            ]))
         })
         .collect();
     let list = List::new(items)
@@ -467,26 +584,49 @@ fn render_request(f: &mut Frame, area: Rect, state: &AgentState, editing: bool) 
         return;
     }
     let row = Rect { height: 1, ..inner };
-    render_input(f, row, "Arguments: ", &state.args, editing && state.field == AgentField::Args);
+    render_input(
+        f,
+        row,
+        "Arguments: ",
+        &state.args,
+        editing && state.field == AgentField::Args,
+    );
     let about = state.tool().map(|t| t.about.as_str()).unwrap_or("");
     let lines: Vec<Line> = wrap_text(about, inner.width.max(10) as usize)
         .into_iter()
         .map(|l| Line::from(Span::styled(l, Style::default().fg(MUTED))))
         .collect();
-    f.render_widget(Paragraph::new(lines), Rect { y: inner.y + 1, height: inner.height - 1, ..inner });
+    f.render_widget(
+        Paragraph::new(lines),
+        Rect {
+            y: inner.y + 1,
+            height: inner.height - 1,
+            ..inner
+        },
+    );
 }
 
 fn answer_lines(state: &AgentState, width: usize) -> Vec<Line<'static>> {
     let mut lines = Vec::new();
     let mut put = |text: &str, col: Color| {
-        lines.extend(wrap_text(text, width).into_iter().map(|l| Line::from(Span::styled(l, Style::default().fg(col)))));
+        lines.extend(
+            wrap_text(text, width)
+                .into_iter()
+                .map(|l| Line::from(Span::styled(l, Style::default().fg(col)))),
+        );
     };
     if let Some(e) = &state.error {
         put(e, ERR);
         put("", FG);
     }
     if let Some((o, _)) = &state.paid {
-        put(&format!("Paid {}, and the site has not taken the proof yet. Press p to send it again.", agent::sats(o.quote.msat)), WARN);
+        put(
+            &format!(
+                "Paid {}, and the site has not taken the proof yet. Press p to send it again.",
+                agent::sats(o.quote.msat)
+            ),
+            WARN,
+        );
         put("", FG);
     }
     let Some(r) = &state.reply else {
@@ -517,13 +657,31 @@ fn answer_lines(state: &AgentState, width: usize) -> Vec<Line<'static>> {
             put(&o.quote.invoice, MUTED);
         }
         Some(Ask::Http402(ch)) => {
-            put(&format!("HTTP 402 Payment Required ({} challenge(s)). Enable --auto-pay-402 / LLM_AUTO_PAY_402=true to pay automatically.", ch.len()), WARN);
+            put(
+                &format!(
+                    "HTTP 402 Payment Required ({} challenge(s)). Enable --auto-pay-402 / LLM_AUTO_PAY_402=true to pay automatically.",
+                    ch.len()
+                ),
+                WARN,
+            );
         }
-        Some(Ask::Refused(why)) => put(&format!("The site asks for a payment, and it can't be made: {why}."), ERR),
+        Some(Ask::Refused(why)) => put(
+            &format!("The site asks for a payment, and it can't be made: {why}."),
+            ERR,
+        ),
         Some(Ask::Bill(b)) => {
-            put(&format!("A Lightning invoice for {}, {}. Q: QR code to pay it from any wallet.", b.amount, b.money), WARN);
+            put(
+                &format!(
+                    "A Lightning invoice for {}, {}. Q: QR code to pay it from any wallet.",
+                    b.amount, b.money
+                ),
+                WARN,
+            );
             if b.opens {
-                put("Once it is paid, press Enter to make the call again.", ACCENT);
+                put(
+                    "Once it is paid, press Enter to make the call again.",
+                    ACCENT,
+                );
             }
             put("", FG);
             put(&r.text, FG);
@@ -545,29 +703,64 @@ fn render_answer(f: &mut Frame, area: Rect, state: &AgentState, editing: bool) {
     };
     if let Some((label, input)) = asked.filter(|_| editing && inner.height > 1) {
         render_input(f, Rect { height: 1, ..inner }, label, input, true);
-        inner = Rect { y: inner.y + 1, height: inner.height - 1, ..inner };
+        inner = Rect {
+            y: inner.y + 1,
+            height: inner.height - 1,
+            ..inner
+        };
     }
     let lines = answer_lines(state, inner.width.max(10) as usize);
-    let top = state.scroll.min(lines.len().saturating_sub(inner.height as usize));
-    let view: Vec<Line> = lines.into_iter().skip(top).take(inner.height as usize).collect();
+    let top = state
+        .scroll
+        .min(lines.len().saturating_sub(inner.height as usize));
+    let view: Vec<Line> = lines
+        .into_iter()
+        .skip(top)
+        .take(inner.height as usize)
+        .collect();
     f.render_widget(Paragraph::new(view), inner);
 }
 
 /// The invoice over the whole screen, so that a phone can read it.
 pub fn render_qr(f: &mut Frame, area: Rect, state: &AgentState) {
-    let Some(invoice) = state.invoice() else { return };
+    let Some(invoice) = state.invoice() else {
+        return;
+    };
     f.render_widget(Clear, area);
     let code = agent::qr(invoice).unwrap_or_default();
-    let (w, h) = (code.first().map_or(0, |l| l.chars().count()) as u16, code.len() as u16);
+    let (w, h) = (
+        code.first().map_or(0, |l| l.chars().count()) as u16,
+        code.len() as u16,
+    );
     if w == 0 || w > area.width || h + 1 > area.height {
-        let words = format!("The window is too small for the QR code: it takes {w} columns and {} rows. Any key: back\n\n{invoice}", h + 1);
-        let lines: Vec<Line> = wrap_text(&words, area.width.max(1) as usize).into_iter().map(Line::from).collect();
+        let words = format!(
+            "The window is too small for the QR code: it takes {w} columns and {} rows. Any key: back\n\n{invoice}",
+            h + 1
+        );
+        let lines: Vec<Line> = wrap_text(&words, area.width.max(1) as usize)
+            .into_iter()
+            .map(Line::from)
+            .collect();
         f.render_widget(Paragraph::new(lines), area);
         return;
     }
-    let style = Style::default().fg(Color::Rgb(0, 0, 0)).bg(Color::Rgb(255, 255, 255));
-    let lines: Vec<Line> = code.into_iter().map(|l| Line::from(Span::styled(l, style))).collect();
-    f.render_widget(Paragraph::new(lines), Rect::new(area.x + (area.width - w) / 2, area.y, w, h));
-    let foot = Line::from(Span::styled(" Pay with a Lightning wallet · any key: back", Style::default().fg(MUTED)));
-    f.render_widget(Paragraph::new(foot), Rect::new(area.x, area.y + h, area.width, 1));
+    let style = Style::default()
+        .fg(Color::Rgb(0, 0, 0))
+        .bg(Color::Rgb(255, 255, 255));
+    let lines: Vec<Line> = code
+        .into_iter()
+        .map(|l| Line::from(Span::styled(l, style)))
+        .collect();
+    f.render_widget(
+        Paragraph::new(lines),
+        Rect::new(area.x + (area.width - w) / 2, area.y, w, h),
+    );
+    let foot = Line::from(Span::styled(
+        " Pay with a Lightning wallet · any key: back",
+        Style::default().fg(MUTED),
+    ));
+    f.render_widget(
+        Paragraph::new(foot),
+        Rect::new(area.x, area.y + h, area.width, 1),
+    );
 }

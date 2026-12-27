@@ -76,16 +76,26 @@ const RULES: &[Rule] = &[
 ];
 
 pub fn explain_error(cfg: &AppConfig, message: &str, status: Option<u16>) -> (String, String) {
-    let text = format!("{message} {}", status.map(|s| s.to_string()).unwrap_or_default());
+    let text = format!(
+        "{message} {}",
+        status.map(|s| s.to_string()).unwrap_or_default()
+    );
     for rule in RULES {
         let re = Regex::new(&format!("(?i){}", rule.pattern)).unwrap();
         if re.is_match(&text) {
             if rule.why.contains("No model with that name") {
-                let names: Vec<String> = cfg.read_installed_models().into_iter().map(|(id, _, _)| id).collect();
+                let names: Vec<String> = cfg
+                    .read_installed_models()
+                    .into_iter()
+                    .map(|(id, _, _)| id)
+                    .collect();
                 if !names.is_empty() {
                     return (
                         rule.why.to_string(),
-                        format!("Use one of: {}   (Qwen3.5/3.6 also accept NAME:fast)", names.join(", ")),
+                        format!(
+                            "Use one of: {}   (Qwen3.5/3.6 also accept NAME:fast)",
+                            names.join(", ")
+                        ),
                     );
                 }
             }
@@ -95,7 +105,8 @@ pub fn explain_error(cfg: &AppConfig, message: &str, status: Option<u16>) -> (St
     if status.unwrap_or(0) >= 500 {
         return (
             "The model's server hit an error it did not describe further.".to_string(),
-            "See the last lines of the log: curl -s http://127.0.0.1:9931/logs | tail -40".to_string(),
+            "See the last lines of the log: curl -s http://127.0.0.1:9931/logs | tail -40"
+                .to_string(),
         );
     }
     (

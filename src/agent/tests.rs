@@ -1,8 +1,8 @@
 use super::*;
-use bitcoin::hashes::{sha256, Hash};
+use bitcoin::hashes::{Hash, sha256};
 use bitcoin::secp256k1::{Secp256k1, SecretKey};
 use lightning_invoice::{Currency, InvoiceBuilder, PaymentSecret};
-use mcp_open_access::x402_lightning::{request_hash, PAYMENT, RECEIPT};
+use mcp_open_access::x402_lightning::{PAYMENT, RECEIPT, request_hash};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
@@ -58,8 +58,14 @@ pub async fn site() -> (String, Arc<Mutex<Vec<Value>>>) {
                 let n = s.read(&mut part).await.unwrap();
                 buf.extend_from_slice(&part[..n]);
                 let text = String::from_utf8_lossy(&buf).to_string();
-                let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
-                let len = head.lines().find_map(|l| l.to_lowercase().strip_prefix("content-length:").map(|n| n.trim().parse::<usize>().unwrap()));
+                let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                    continue;
+                };
+                let len = head.lines().find_map(|l| {
+                    l.to_lowercase()
+                        .strip_prefix("content-length:")
+                        .map(|n| n.trim().parse::<usize>().unwrap())
+                });
                 if body.len() >= len.unwrap_or(0) {
                     break body.to_string();
                 }
@@ -80,8 +86,14 @@ pub async fn site() -> (String, Arc<Mutex<Vec<Value>>>) {
             };
             log.lock().unwrap().push(v.clone());
             // As an event stream, which a site may choose.
-            let out = format!("event: message\ndata: {}\n\n", json!({"jsonrpc": "2.0", "id": 1, "result": result}));
-            let head = format!("HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nmcp-session-id: s1\r\ncontent-length: {}\r\nconnection: close\r\n\r\n", out.len());
+            let out = format!(
+                "event: message\ndata: {}\n\n",
+                json!({"jsonrpc": "2.0", "id": 1, "result": result})
+            );
+            let head = format!(
+                "HTTP/1.1 200 OK\r\ncontent-type: text/event-stream\r\nmcp-session-id: s1\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+                out.len()
+            );
             let _ = s.write_all((head + &out).as_bytes()).await;
         }
     });
@@ -107,19 +119,32 @@ async fn test_pays_and_repeats_the_same_call() {
 
     let call = Call::new("tip", r#"{"amount_sats": 100}"#).unwrap();
     let reply = client.call(&call, None, Network::Testnet3).await.unwrap();
-    let Some(Ask::X402(order)) = reply.ask else { panic!("{reply:?}") };
+    let Some(Ask::X402(order)) = reply.ask else {
+        panic!("{reply:?}")
+    };
     assert_eq!(order.quote.msat, 100_000);
 
     // The wallet gets the invoice as one word and prints the preimage among other things.
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
     let wallet = format!("echo paid {{invoice}} preimage: {}", preimage());
-    let paid = pay_and_call(&client, *order.clone(), &wallet, &tx).await.unwrap();
-    assert_eq!(paid.payment, Some((true, "Paid. The site took the payment on testnet3: abc".into())));
+    let paid = pay_and_call(&client, *order.clone(), &wallet, &tx)
+        .await
+        .unwrap();
+    assert_eq!(
+        paid.payment,
+        Some((
+            true,
+            "Paid. The site took the payment on testnet3: abc".into()
+        ))
+    );
     assert!(std::iter::from_fn(|| rx.try_recv().ok()).any(|e| matches!(e, AgentEvent::Paid(..))));
 
     let seen = seen.lock().unwrap();
     let last = &seen.last().unwrap()["params"];
-    assert_eq!((&last["name"], &last["arguments"]), (&json!("tip"), &json!({"amount_sats": 100})));
+    assert_eq!(
+        (&last["name"], &last["arguments"]),
+        (&json!("tip"), &json!({"amount_sats": 100}))
+    );
     assert_eq!(last["_meta"][PAYMENT]["payload"]["preimage"], preimage());
 }
 
@@ -128,22 +153,56 @@ async fn test_a_wallet_without_a_preimage_is_not_a_payment() {
     let (url, _) = site().await;
     let (client, _) = Client::connect(&url, None).await.unwrap();
     let call = Call::new("tip", "").unwrap();
-    let Some(Ask::X402(order)) = client.call(&call, None, Network::Testnet3).await.unwrap().ask else { panic!() };
+    let Some(Ask::X402(order)) = client
+        .call(&call, None, Network::Testnet3)
+        .await
+        .unwrap()
+        .ask
+    else {
+        panic!()
+    };
     let wrong = format!("echo {}", "08".repeat(32));
-    assert!(run_wallet(&wrong, &order).await.unwrap_err().contains("may still have paid"));
-    assert!(run_wallet("/no/such/wallet", &order).await.unwrap_err().contains("Nothing was paid"));
-    assert_eq!(format!("{:?}", order.proof(&preimage()).unwrap()), "Proof(hidden)");
+    assert!(
+        run_wallet(&wrong, &order)
+            .await
+            .unwrap_err()
+            .contains("may still have paid")
+    );
+    assert!(
+        run_wallet("/no/such/wallet", &order)
+            .await
+            .unwrap_err()
+            .contains("Nothing was paid")
+    );
+    assert_eq!(
+        format!("{:?}", order.proof(&preimage()).unwrap()),
+        "Proof(hidden)"
+    );
 }
 
 #[test]
 fn test_refuses_terms_for_another_call_or_network() {
     let site = "https://news.example/mcp";
     let r = priced(site, "tip", &json!({}), 100);
-    let ask = |tool: &str, site: &str, n: Network| read_reply(&r, &Call::new(tool, "").unwrap(), site, n).ask;
-    assert!(matches!(ask("tip", site, Network::Testnet3), Some(Ask::X402(_))));
-    assert!(matches!(ask("tip", site, Network::Mainnet), Some(Ask::Refused(_))));
-    assert!(matches!(ask("other", site, Network::Testnet3), Some(Ask::Refused(_))));
-    assert!(matches!(ask("tip", "https://else.example/mcp", Network::Testnet3), Some(Ask::Refused(_))));
+    let ask = |tool: &str, site: &str, n: Network| {
+        read_reply(&r, &Call::new(tool, "").unwrap(), site, n).ask
+    };
+    assert!(matches!(
+        ask("tip", site, Network::Testnet3),
+        Some(Ask::X402(_))
+    ));
+    assert!(matches!(
+        ask("tip", site, Network::Mainnet),
+        Some(Ask::Refused(_))
+    ));
+    assert!(matches!(
+        ask("other", site, Network::Testnet3),
+        Some(Ask::Refused(_))
+    ));
+    assert!(matches!(
+        ask("tip", "https://else.example/mcp", Network::Testnet3),
+        Some(Ask::Refused(_))
+    ));
 }
 
 #[test]
@@ -151,15 +210,30 @@ fn test_reads_a_plain_invoice_from_the_invoice() {
     let (i, _) = invoice("https://news.example/mcp", "ask", &json!({}), 500);
     // The words around it may lie; the invoice can't.
     let r = json!({"isError": true, "structuredContent": {"error": "pay", "price_sats": 1, "invoice": i}});
-    let reply = read_reply(&r, &Call::new("ask", "").unwrap(), "https://news.example/mcp", Network::Testnet3);
-    let Some(Ask::Bill(b)) = reply.ask else { panic!() };
-    assert_eq!((b.amount.as_str(), b.money.as_str(), b.opens), ("500 sats", "test money (testnet)", true));
+    let reply = read_reply(
+        &r,
+        &Call::new("ask", "").unwrap(),
+        "https://news.example/mcp",
+        Network::Testnet3,
+    );
+    let Some(Ask::Bill(b)) = reply.ask else {
+        panic!()
+    };
+    assert_eq!(
+        (b.amount.as_str(), b.money.as_str(), b.opens),
+        ("500 sats", "test money (testnet)", true)
+    );
     let code = qr(&b.invoice).unwrap();
     let w = code[0].chars().count();
     assert!(code.iter().all(|l| l.chars().count() == w) && code.len() == w.div_ceil(2));
 
     let paid = json!({"structuredContent": {"answer": "…", "paidBy": "lightning"}});
-    let reply = read_reply(&paid, &Call::new("ask", "").unwrap(), "https://news.example/mcp", Network::Testnet3);
+    let reply = read_reply(
+        &paid,
+        &Call::new("ask", "").unwrap(),
+        "https://news.example/mcp",
+        Network::Testnet3,
+    );
     assert!(reply.payment.unwrap().0);
 }
 
@@ -206,7 +280,9 @@ async fn mock_mcp_server(
                 }
                 buf.extend_from_slice(&part[..n]);
                 let text = String::from_utf8_lossy(&buf).to_string();
-                let Some((head, body)) = text.split_once("\r\n\r\n") else { continue };
+                let Some((head, body)) = text.split_once("\r\n\r\n") else {
+                    continue;
+                };
                 let len = head
                     .lines()
                     .find_map(|l| {
@@ -220,12 +296,18 @@ async fn mock_mcp_server(
                 }
             };
             let first_line = head.lines().next().unwrap_or("");
-            let path = first_line.split_whitespace().nth(1).unwrap_or("/mcp").to_string();
+            let path = first_line
+                .split_whitespace()
+                .nth(1)
+                .unwrap_or("/mcp")
+                .to_string();
             let x_cashu = head
                 .lines()
                 .find_map(|l| {
                     let (k, v) = l.split_once(':')?;
-                    k.trim().eq_ignore_ascii_case("x-cashu").then(|| v.trim().to_string())
+                    k.trim()
+                        .eq_ignore_ascii_case("x-cashu")
+                        .then(|| v.trim().to_string())
                 })
                 .unwrap_or_default();
 
@@ -242,10 +324,15 @@ async fn mock_mcp_server(
 
             let v: Value = serde_json::from_str(&body).unwrap_or_default();
             let method = v["method"].as_str().unwrap_or("");
-            log_c.lock().unwrap().push((method.to_string(), x_cashu.clone()));
+            log_c
+                .lock()
+                .unwrap()
+                .push((method.to_string(), x_cashu.clone()));
 
             if method == "initialize" {
-                let out = json!({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": PROTOCOL}}).to_string();
+                let out =
+                    json!({"jsonrpc": "2.0", "id": 1, "result": {"protocolVersion": PROTOCOL}})
+                        .to_string();
                 let resp = format!(
                     "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\nmcp-session-id: s1\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{out}",
                     out.len()
@@ -363,11 +450,19 @@ async fn test_optional_tip_auto_pays_and_redacts_audit_log() {
     assert_eq!(dec.decision, "paid");
     assert_eq!(dec.amount_sats, 2);
     assert_eq!(dec.balance_after_sats, Some(42));
-    assert!(seen.lock().unwrap().iter().any(|(p, tok)| p == "/tip" && tok == "cashuBmocktoken123456"));
+    assert!(
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|(p, tok)| p == "/tip" && tok == "cashuBmocktoken123456")
+    );
 
     let audit = std::fs::read_to_string(tmp.join("agent-payments.jsonl")).unwrap();
     assert!(audit.contains(r#""decision":"paid""#));
-    assert!(!audit.contains("cashuBmocktoken123456"), "token must be redacted from audit log");
+    assert!(
+        !audit.contains("cashuBmocktoken123456"),
+        "token must be redacted from audit log"
+    );
     let prom = metrics.render_prometheus();
     assert!(prom.contains("llama_cockpit_wallet_balance_sats 42"));
     assert!(prom.contains(r#"llama_cockpit_sats_spent_total{protocol="cashu",kind="tip"} 2"#));
@@ -386,14 +481,18 @@ async fn test_optional_tip_skips_over_cap_or_untrusted_mint() {
     let mut tracker = SpendTracker::load(&tmp);
     let (client, _) = Client::connect(&url, None).await.unwrap();
     let call = Call::new("front_page", "{}").unwrap();
-    let (reply, dec) = call_autonomous(&client, &call, &set, &mut tracker, None).await.unwrap();
+    let (reply, dec) = call_autonomous(&client, &call, &set, &mut tracker, None)
+        .await
+        .unwrap();
     assert_eq!(reply.text, "hello world");
     assert_eq!(dec.unwrap().decision, "skipped_cap_request");
     assert!(!seen.lock().unwrap().iter().any(|(p, _)| p == "/tip"));
 
     // 2. Unlisted mint
     let set_bad_mint = test_settings(&url, "https://other.mint/Bitcoin", 20, 100, 500);
-    let (reply2, dec2) = call_autonomous(&client, &call, &set_bad_mint, &mut tracker, None).await.unwrap();
+    let (reply2, dec2) = call_autonomous(&client, &call, &set_bad_mint, &mut tracker, None)
+        .await
+        .unwrap();
     assert_eq!(reply2.text, "hello world");
     assert_eq!(dec2.unwrap().decision, "skipped_mint");
 
@@ -413,7 +512,9 @@ async fn test_mandatory_402_pays_once_and_never_double_pays_on_500() {
     let mut tracker = SpendTracker::load(&tmp);
     let (client, _) = Client::connect(&url, None).await.unwrap();
     let call = Call::new("front_page", "{}").unwrap();
-    let (reply, dec) = call_autonomous(&client, &call, &set, &mut tracker, None).await.unwrap();
+    let (reply, dec) = call_autonomous(&client, &call, &set, &mut tracker, None)
+        .await
+        .unwrap();
     assert_eq!(reply.text, "paid ok");
     assert_eq!(dec.unwrap().decision, "paid");
     assert_eq!(tracker.session_spent_sats(), 3);
@@ -449,16 +550,22 @@ async fn test_session_and_daily_cap_exhaustion_blocks_spend() {
     let (client, _) = Client::connect(&url, None).await.unwrap();
     let call = Call::new("front_page", "{}").unwrap();
 
-    let (_, d1) = call_autonomous(&client, &call, &set_sess, &mut tracker, None).await.unwrap();
+    let (_, d1) = call_autonomous(&client, &call, &set_sess, &mut tracker, None)
+        .await
+        .unwrap();
     assert_eq!(d1.unwrap().decision, "paid");
 
-    let (_, d2) = call_autonomous(&client, &call, &set_sess, &mut tracker, None).await.unwrap();
+    let (_, d2) = call_autonomous(&client, &call, &set_sess, &mut tracker, None)
+        .await
+        .unwrap();
     assert_eq!(d2.unwrap().decision, "skipped_cap_session");
 
     // New session (session cap = 100), but day cap = 5 (already spent 4 today -> 8 > 5) -> skipped_cap_day.
     let set_day = test_settings(&url, mint, 5, 100, 5);
     let mut tracker2 = SpendTracker::load(&tmp);
-    let (_, d3) = call_autonomous(&client, &call, &set_day, &mut tracker2, None).await.unwrap();
+    let (_, d3) = call_autonomous(&client, &call, &set_day, &mut tracker2, None)
+        .await
+        .unwrap();
     assert_eq!(d3.unwrap().decision, "skipped_cap_day");
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -499,9 +606,18 @@ async fn test_agent_unsigned_by_default_and_standalone_signs_without_github() {
     assert_eq!(identity::status(&cfg), identity::IdentityStatus::Disabled);
 
     identity::create(&cfg).unwrap();
-    identity::set_address(&cfg, "https://agent.example.com/.well-known/http-message-signatures-directory").unwrap();
-    assert!(matches!(identity::status(&cfg), identity::IdentityStatus::Local { .. }));
-    let signer = identity::Signer::load(&cfg, identity::Signing::On).unwrap().unwrap();
+    identity::set_address(
+        &cfg,
+        "https://agent.example.com/.well-known/http-message-signatures-directory",
+    )
+    .unwrap();
+    assert!(matches!(
+        identity::status(&cfg),
+        identity::IdentityStatus::Local { .. }
+    ));
+    let signer = identity::Signer::load(&cfg, identity::Signing::On)
+        .unwrap()
+        .unwrap();
 
     let (url, _) = mock_mcp_server("optional_tip", "https://mint.minibits.cash/Bitcoin", 1).await;
     let (client, _) = Client::connect(&url, Some(signer)).await.unwrap();

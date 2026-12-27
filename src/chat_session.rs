@@ -3,8 +3,8 @@
 
 use crate::mercari::MercariProductCard;
 pub use agent_chat_core::{
-    append_chat_history_markdown, save_chat_session_snapshot, ChatMessage, ChatRole,
-    MarkdownSection,
+    ChatMessage, ChatRole, MarkdownSection, append_chat_history_markdown,
+    save_chat_session_snapshot,
 };
 use serde::{Deserialize, Serialize};
 use std::path::Path;
@@ -31,16 +31,6 @@ fn mercari_markdown_sections(mercari_cards: &[MercariProductCard]) -> Vec<Markdo
     }]
 }
 
-/// Render a conversation (including reasoning details, notices, and Mercari cards) as Markdown.
-pub fn render_chat_markdown_from_messages(
-    model: &str,
-    history: &[ChatMessage],
-    mercari_cards: &[MercariProductCard],
-) -> String {
-    let sections = mercari_markdown_sections(mercari_cards);
-    agent_chat_core::render_chat_markdown_from_messages(model, history, &sections)
-}
-
 /// Export a conversation to a Markdown file in `~/llm/chats/` (or a custom path).
 pub fn export_chat_markdown_messages(
     llm_home: &Path,
@@ -51,12 +41,6 @@ pub fn export_chat_markdown_messages(
 ) -> anyhow::Result<std::path::PathBuf> {
     let sections = mercari_markdown_sections(mercari_cards);
     agent_chat_core::export_chat_markdown_messages(llm_home, model, history, &sections, custom_path)
-}
-
-pub fn parse_chat_markdown_session(md_path: &Path) -> Option<SavedChatSession> {
-    let mut snap = agent_chat_core::parse_chat_markdown_session::<MercariChatMeta>(md_path)?;
-    snap.extra.mercari_cards = extract_mercari_cards_from_history(&snap.history);
-    Some(snap)
 }
 
 /// Fallback parser for older saved chats that have `Verified jp.mercari.com listings` in assistant text
@@ -94,8 +78,10 @@ pub fn extract_mercari_cards_from_history(history: &[ChatMessage]) -> Vec<Mercar
                     if let Some(dash) = rest.rfind(" — ¥") {
                         cur_name = rest[..dash].trim().to_string();
                         let after_yen = &rest[dash + " — ¥".len()..];
-                        let digits: String =
-                            after_yen.chars().take_while(|c| c.is_ascii_digit()).collect();
+                        let digits: String = after_yen
+                            .chars()
+                            .take_while(|c| c.is_ascii_digit())
+                            .collect();
                         cur_price = digits.parse().unwrap_or(0);
                         if let (Some(op), Some(cl)) = (after_yen.find('('), after_yen.rfind(')')) {
                             if cl > op {
@@ -223,7 +209,9 @@ mod tests {
             },
         ];
 
-        let path = export_chat_markdown_messages(&dir, "qwen3.5-9b", &history, &[], Some("my_chat")).unwrap();
+        let path =
+            export_chat_markdown_messages(&dir, "qwen3.5-9b", &history, &[], Some("my_chat"))
+                .unwrap();
         assert!(path.ends_with("my_chat.md"));
         let body = fs::read_to_string(&path).unwrap();
         assert!(body.contains("## you"));

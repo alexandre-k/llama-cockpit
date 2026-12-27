@@ -1,8 +1,8 @@
 use crate::api::ApiClient;
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 use chrono::Local;
 use regex::Regex;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, Write};
@@ -14,9 +14,18 @@ use std::time::Duration;
 
 fn lang_name(code: &str) -> &str {
     match code {
-        "en" => "English", "ja" => "Japanese", "es" => "Spanish", "pt" => "Portuguese",
-        "zh" => "Chinese", "fr" => "French", "hi" => "Hindi", "de" => "German",
-        "th" => "Thai", "km" => "Khmer", "vi" => "Vietnamese", other => other,
+        "en" => "English",
+        "ja" => "Japanese",
+        "es" => "Spanish",
+        "pt" => "Portuguese",
+        "zh" => "Chinese",
+        "fr" => "French",
+        "hi" => "Hindi",
+        "de" => "German",
+        "th" => "Thai",
+        "km" => "Khmer",
+        "vi" => "Vietnamese",
+        other => other,
     }
 }
 
@@ -90,8 +99,11 @@ fn script_regex(lang: &str) -> Option<&'static str> {
     }
 }
 
-pub const DEFAULT_PAIRS: &[&str] = &["ja-en", "es-en", "pt-en", "zh-en", "ja-th", "es-km", "fr-vi", "hi-de"];
-const CODE_SUFFIX: &str = "\n\nReply with only the code in one ```python block. No explanation, no example usage.";
+pub const DEFAULT_PAIRS: &[&str] = &[
+    "ja-en", "es-en", "pt-en", "zh-en", "ja-th", "es-km", "fr-vi", "hi-de",
+];
+const CODE_SUFFIX: &str =
+    "\n\nReply with only the code in one ```python block. No explanation, no example usage.";
 
 struct CodingTask {
     name: &'static str,
@@ -165,22 +177,55 @@ struct ChatTask {
 }
 
 const CHAT: &[ChatTask] = &[
-    ChatTask { name: "explain", msgs: &[("user", "Explain to a 12-year-old why the sky is blue, in 3 or 4 sentences.")], check_kind: "lang", check_val: "en" },
-    ChatTask { name: "ja-advice", msgs: &[("user", "週末に京都で一日だけ過ごすなら、どこに行くべき？3つ提案して、それぞれ一言で理由も教えて。")], check_kind: "lang", check_val: "ja" },
-    ChatTask { name: "es-message", msgs: &[("user", "Escribe un mensaje breve y amable para cancelar una cena con un amigo esta noche.")], check_kind: "lang", check_val: "es" },
+    ChatTask {
+        name: "explain",
+        msgs: &[(
+            "user",
+            "Explain to a 12-year-old why the sky is blue, in 3 or 4 sentences.",
+        )],
+        check_kind: "lang",
+        check_val: "en",
+    },
+    ChatTask {
+        name: "ja-advice",
+        msgs: &[(
+            "user",
+            "週末に京都で一日だけ過ごすなら、どこに行くべき？3つ提案して、それぞれ一言で理由も教えて。",
+        )],
+        check_kind: "lang",
+        check_val: "ja",
+    },
+    ChatTask {
+        name: "es-message",
+        msgs: &[(
+            "user",
+            "Escribe un mensaje breve y amable para cancelar una cena con un amigo esta noche.",
+        )],
+        check_kind: "lang",
+        check_val: "es",
+    },
     ChatTask {
         name: "memory",
         msgs: &[
             ("user", "Hi, I'm Lena and I'm allergic to peanuts."),
-            ("assistant", "Nice to meet you, Lena! Thanks for telling me about your peanut allergy."),
-            ("user", "Suggest one quick snack I could eat now, and say my name in your answer."),
+            (
+                "assistant",
+                "Nice to meet you, Lena! Thanks for telling me about your peanut allergy.",
+            ),
+            (
+                "user",
+                "Suggest one quick snack I could eat now, and say my name in your answer.",
+            ),
         ],
         check_kind: "contains",
         check_val: "Lena",
     },
     ChatTask {
         name: "reasoning",
-        msgs: &[("user", "A bat and a ball cost 1.10 euros in total. The bat costs 1.00 euro more than the ball. How much does the ball cost? Answer in one sentence.")],
+        msgs: &[(
+            "user",
+            "A bat and a ball cost 1.10 euros in total. The bat costs 1.00 euro more than the ball. How much does the ball cost? Answer in one sentence.",
+        )],
         check_kind: "contains",
         check_val: "0.05|0,05|5 cent|five cent",
     },
@@ -194,8 +239,16 @@ enum PlanItem {
 }
 
 pub fn chrf(hyp: &str, ref_s: &str) -> f64 {
-    let h: Vec<char> = hyp.chars().filter(|c| !c.is_whitespace()).flat_map(|c| c.to_lowercase()).collect();
-    let r: Vec<char> = ref_s.chars().filter(|c| !c.is_whitespace()).flat_map(|c| c.to_lowercase()).collect();
+    let h: Vec<char> = hyp
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(|c| c.to_lowercase())
+        .collect();
+    let r: Vec<char> = ref_s
+        .chars()
+        .filter(|c| !c.is_whitespace())
+        .flat_map(|c| c.to_lowercase())
+        .collect();
     if h.is_empty() || r.is_empty() {
         return 0.0;
     }
@@ -213,7 +266,10 @@ pub fn chrf(hyp: &str, ref_s: &str) -> f64 {
         for w in r.windows(k) {
             *rg.entry(w).or_insert(0) += 1;
         }
-        let matched: usize = hg.iter().map(|(g, &c)| c.min(*rg.get(g).unwrap_or(&0))).sum();
+        let matched: usize = hg
+            .iter()
+            .map(|(g, &c)| c.min(*rg.get(g).unwrap_or(&0)))
+            .sum();
         let htot: usize = hg.values().sum();
         let rtot: usize = rg.values().sum();
         ps.push(matched as f64 / htot as f64);
@@ -224,15 +280,24 @@ pub fn chrf(hyp: &str, ref_s: &str) -> f64 {
     }
     let p = ps.iter().sum::<f64>() / ps.len() as f64;
     let rr = rs.iter().sum::<f64>() / rs.len() as f64;
-    if p + rr == 0.0 { 0.0 } else { 100.0 * 5.0 * p * rr / (4.0 * p + rr) }
+    if p + rr == 0.0 {
+        0.0
+    } else {
+        100.0 * 5.0 * p * rr / (4.0 * p + rr)
+    }
 }
 
 fn clean_text(text: &str) -> String {
     let re = Regex::new(r"(?s)<think>.*?</think>").unwrap();
     let t = re.replace_all(text, "").trim().to_string();
     let chars: Vec<char> = t.chars().collect();
-    if chars.len() > 2 && "\"“「『".contains(chars[0]) && "\"”」』".contains(*chars.last().unwrap()) {
-        chars[1..chars.len() - 1].iter().collect::<String>().trim().to_string()
+    if chars.len() > 2 && "\"“「『".contains(chars[0]) && "\"”」』".contains(*chars.last().unwrap())
+    {
+        chars[1..chars.len() - 1]
+            .iter()
+            .collect::<String>()
+            .trim()
+            .to_string()
     } else {
         t
     }
@@ -279,11 +344,20 @@ async fn run_python_tests(code: &str, tests: &[&str]) -> (usize, usize, String) 
         #[cfg(unix)]
         unsafe {
             cmd.pre_exec(|| {
-                let cpu = libc::rlimit { rlim_cur: 10, rlim_max: 10 };
+                let cpu = libc::rlimit {
+                    rlim_cur: 10,
+                    rlim_max: 10,
+                };
                 libc::setrlimit(libc::RLIMIT_CPU, &cpu);
-                let mem = libc::rlimit { rlim_cur: 1 << 30, rlim_max: 1 << 30 };
+                let mem = libc::rlimit {
+                    rlim_cur: 1 << 30,
+                    rlim_max: 1 << 30,
+                };
                 libc::setrlimit(libc::RLIMIT_AS, &mem);
-                let fsz = libc::rlimit { rlim_cur: 1 << 20, rlim_max: 1 << 20 };
+                let fsz = libc::rlimit {
+                    rlim_cur: 1 << 20,
+                    rlim_max: 1 << 20,
+                };
                 libc::setrlimit(libc::RLIMIT_FSIZE, &fsz);
                 Ok(())
             });
@@ -291,25 +365,32 @@ async fn run_python_tests(code: &str, tests: &[&str]) -> (usize, usize, String) 
         let first_line = t.lines().next().unwrap_or("");
         let (ok, killed, err) = match cmd.spawn() {
             Err(e) => (false, false, e.to_string()),
-            Ok(child) => match tokio::time::timeout(Duration::from_secs(15), child.wait_with_output()).await {
-                Err(_) => (false, true, "timed out".to_string()),
-                Ok(Err(e)) => (false, false, e.to_string()),
-                Ok(Ok(out)) => {
-                    let ok = out.status.success();
-                    #[cfg(unix)]
-                    let killed = out.status.signal().is_some();
-                    #[cfg(not(unix))]
-                    let killed = false;
-                    let stderr = String::from_utf8_lossy(&out.stderr);
-                    let last = stderr
-                        .trim()
-                        .lines()
-                        .last()
-                        .unwrap_or(if killed { "killed (CPU or memory limit)" } else { "" })
-                        .to_string();
-                    (ok, killed, last)
+            Ok(child) => {
+                match tokio::time::timeout(Duration::from_secs(15), child.wait_with_output()).await
+                {
+                    Err(_) => (false, true, "timed out".to_string()),
+                    Ok(Err(e)) => (false, false, e.to_string()),
+                    Ok(Ok(out)) => {
+                        let ok = out.status.success();
+                        #[cfg(unix)]
+                        let killed = out.status.signal().is_some();
+                        #[cfg(not(unix))]
+                        let killed = false;
+                        let stderr = String::from_utf8_lossy(&out.stderr);
+                        let last = stderr
+                            .trim()
+                            .lines()
+                            .last()
+                            .unwrap_or(if killed {
+                                "killed (CPU or memory limit)"
+                            } else {
+                                ""
+                            })
+                            .to_string();
+                        (ok, killed, last)
+                    }
                 }
-            },
+            }
         };
         if ok {
             passed += 1;
@@ -318,7 +399,10 @@ async fn run_python_tests(code: &str, tests: &[&str]) -> (usize, usize, String) 
             log.push(format!("FAIL {first_line}   -> {err}"));
         }
         if killed && idx + 1 < tests.len() {
-            log.push(format!("(stopped: the code hangs or uses too much CPU or memory; {} tests skipped)", tests.len() - idx - 1));
+            log.push(format!(
+                "(stopped: the code hangs or uses too much CPU or memory; {} tests skipped)",
+                tests.len() - idx - 1
+            ));
             break;
         }
     }
@@ -326,15 +410,31 @@ async fn run_python_tests(code: &str, tests: &[&str]) -> (usize, usize, String) 
 }
 
 fn tr_prompt(text: &str, tgt: &str) -> String {
-    format!("Translate the following segment into {}, without additional explanation: {text}", lang_name(tgt))
+    format!(
+        "Translate the following segment into {}, without additional explanation: {text}",
+        lang_name(tgt)
+    )
 }
 
-async fn ask(api: &ApiClient, model: &str, msgs: Value, fast: bool, max_tokens: Option<u64>) -> Result<(String, Value), (bool, String)> {
-    let thinking = model.starts_with("qwen3.5") || model.starts_with("qwen3.6") || model.starts_with("qwen4");
-    let mid = if fast && thinking { format!("{model}:fast") } else { model.to_string() };
+async fn ask(
+    api: &ApiClient,
+    model: &str,
+    msgs: Value,
+    fast: bool,
+    max_tokens: Option<u64>,
+) -> Result<(String, Value), (bool, String)> {
+    let thinking =
+        model.starts_with("qwen3.5") || model.starts_with("qwen3.6") || model.starts_with("qwen4");
+    let mid = if fast && thinking {
+        format!("{model}:fast")
+    } else {
+        model.to_string()
+    };
     let mut body = json!({"model": mid, "messages": msgs});
     if let Some(mx) = max_tokens {
-        body.as_object_mut().unwrap().insert("max_tokens".into(), json!(mx));
+        body.as_object_mut()
+            .unwrap()
+            .insert("max_tokens".into(), json!(mx));
     }
     match api.stream_chat(body, false, false).await {
         Ok((ans, st)) => {
@@ -362,32 +462,89 @@ fn esc(s: &str) -> String {
 }
 
 fn summarize(results: &Value) -> Vec<(String, String, String, String, String, usize)> {
-    let models = results.get("models").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-    let items = results.get("items").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let models = results
+        .get("models")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let items = results
+        .get("items")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
     let mut rows = Vec::new();
     for mv in models {
         let m = mv.as_str().unwrap_or("").to_string();
-        let its: Vec<&Value> = items.iter().filter(|i| i.get("model").and_then(|v| v.as_str()) == Some(&m)).collect();
-        let cod: Vec<&&Value> = its.iter().filter(|i| i.get("kind").and_then(|v| v.as_str()) == Some("coding") && i.get("passed").and_then(|v| v.as_u64()).is_some()).collect();
-        let cht: Vec<&&Value> = its.iter().filter(|i| i.get("kind").and_then(|v| v.as_str()) == Some("chat") && i.get("ok").and_then(|v| v.as_bool()).is_some()).collect();
-        let trn: Vec<&&Value> = its.iter().filter(|i| i.get("kind").and_then(|v| v.as_str()) == Some("translation") && i.get("score").and_then(|v| v.as_f64()).is_some()).collect();
-        let tps: Vec<f64> = its.iter().filter_map(|i| i.get("speed").and_then(|s| s.get("tps")).and_then(|v| v.as_f64())).filter(|&x| x > 0.0).collect();
+        let its: Vec<&Value> = items
+            .iter()
+            .filter(|i| i.get("model").and_then(|v| v.as_str()) == Some(&m))
+            .collect();
+        let cod: Vec<&&Value> = its
+            .iter()
+            .filter(|i| {
+                i.get("kind").and_then(|v| v.as_str()) == Some("coding")
+                    && i.get("passed").and_then(|v| v.as_u64()).is_some()
+            })
+            .collect();
+        let cht: Vec<&&Value> = its
+            .iter()
+            .filter(|i| {
+                i.get("kind").and_then(|v| v.as_str()) == Some("chat")
+                    && i.get("ok").and_then(|v| v.as_bool()).is_some()
+            })
+            .collect();
+        let trn: Vec<&&Value> = its
+            .iter()
+            .filter(|i| {
+                i.get("kind").and_then(|v| v.as_str()) == Some("translation")
+                    && i.get("score").and_then(|v| v.as_f64()).is_some()
+            })
+            .collect();
+        let tps: Vec<f64> = its
+            .iter()
+            .filter_map(|i| {
+                i.get("speed")
+                    .and_then(|s| s.get("tps"))
+                    .and_then(|v| v.as_f64())
+            })
+            .filter(|&x| x > 0.0)
+            .collect();
         let errors = its.iter().filter(|i| i.get("error").is_some()).count();
 
-        let cod_s = if cod.is_empty() { "-".into() } else {
-            let p: u64 = cod.iter().filter_map(|i| i.get("passed").and_then(|v| v.as_u64())).sum();
-            let t: u64 = cod.iter().filter_map(|i| i.get("total").and_then(|v| v.as_u64())).sum();
+        let cod_s = if cod.is_empty() {
+            "-".into()
+        } else {
+            let p: u64 = cod
+                .iter()
+                .filter_map(|i| i.get("passed").and_then(|v| v.as_u64()))
+                .sum();
+            let t: u64 = cod
+                .iter()
+                .filter_map(|i| i.get("total").and_then(|v| v.as_u64()))
+                .sum();
             format!("{p}/{t} tests")
         };
-        let cht_s = if cht.is_empty() { "-".into() } else {
-            let ok = cht.iter().filter(|i| i.get("ok").and_then(|v| v.as_bool()) == Some(true)).count();
+        let cht_s = if cht.is_empty() {
+            "-".into()
+        } else {
+            let ok = cht
+                .iter()
+                .filter(|i| i.get("ok").and_then(|v| v.as_bool()) == Some(true))
+                .count();
             format!("{ok}/{} checks", cht.len())
         };
-        let trn_s = if trn.is_empty() { "-".into() } else {
-            let sum: f64 = trn.iter().filter_map(|i| i.get("score").and_then(|v| v.as_f64())).sum();
+        let trn_s = if trn.is_empty() {
+            "-".into()
+        } else {
+            let sum: f64 = trn
+                .iter()
+                .filter_map(|i| i.get("score").and_then(|v| v.as_f64()))
+                .sum();
             format!("{:.1}", sum / trn.len() as f64)
         };
-        let tps_s = if tps.is_empty() { "-".into() } else {
+        let tps_s = if tps.is_empty() {
+            "-".into()
+        } else {
             format!("{:.1}", tps.iter().sum::<f64>() / tps.len() as f64)
         };
         rows.push((m, cod_s, cht_s, trn_s, tps_s, errors));
@@ -397,7 +554,10 @@ fn summarize(results: &Value) -> Vec<(String, String, String, String, String, us
 
 fn print_summary(results: &Value) {
     eprintln!("\nSummary");
-    eprintln!("  {:<34} {:<12} {:<11} {:<12} {:<6} errors", "model", "coding", "chat", "translation", "tok/s");
+    eprintln!(
+        "  {:<34} {:<12} {:<11} {:<12} {:<6} errors",
+        "model", "coding", "chat", "translation", "tok/s"
+    );
     for (m, c, ch, tr, tps, err) in summarize(results) {
         eprintln!("  {m:<34} {c:<12} {ch:<11} {tr:<12} {tps:<6} {err}");
     }
@@ -407,25 +567,47 @@ fn write_report(results: &Value, path: &PathBuf) {
     let models: Vec<String> = results
         .get("models")
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
         .unwrap_or_default();
-    let items = results.get("items").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let items = results
+        .get("items")
+        .and_then(|v| v.as_array())
+        .cloned()
+        .unwrap_or_default();
     let mut by: BTreeMap<(String, String), HashMap<String, Value>> = BTreeMap::new();
     let mut order: Vec<(String, String)> = Vec::new();
     for it in items {
         let k = (
-            it.get("kind").and_then(|v| v.as_str()).unwrap_or("").to_string(),
-            it.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            it.get("kind")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
+            it.get("name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string(),
         );
         if !by.contains_key(&k) {
             order.push(k.clone());
         }
-        let m = it.get("model").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let m = it
+            .get("model")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         by.entry(k).or_default().insert(m, it);
     }
 
     let badge = |ok: bool, text: &str| {
-        format!("<span class=\"b {}\">{}</span>", if ok { "ok" } else { "bad" }, esc(text))
+        format!(
+            "<span class=\"b {}\">{}</span>",
+            if ok { "ok" } else { "bad" },
+            esc(text)
+        )
     };
     let speed_html = |it: &Value| {
         let sp = it.get("speed").unwrap_or(&Value::Null);
@@ -441,37 +623,67 @@ fn write_report(results: &Value, path: &PathBuf) {
 
     let mut parts = String::new();
     for (kind, title, intro) in [
-        ("coding", "Coding", "Each answer is run against unit tests in a throwaway folder (10 s CPU and 1 GB memory limit)."),
-        ("chat", "Conversation", "Automatic checks are simple (right language, remembers a name, correct answer): read the answers too."),
-        ("translation", "Translation", "chrF is a 0-100 character-overlap score against the reference (or, for Thai, Khmer and Vietnamese, the back-translation against the English meaning). Above ~60 is usually good; compare models rather than trusting the number."),
+        (
+            "coding",
+            "Coding",
+            "Each answer is run against unit tests in a throwaway folder (10 s CPU and 1 GB memory limit).",
+        ),
+        (
+            "chat",
+            "Conversation",
+            "Automatic checks are simple (right language, remembers a name, correct answer): read the answers too.",
+        ),
+        (
+            "translation",
+            "Translation",
+            "chrF is a 0-100 character-overlap score against the reference (or, for Thai, Khmer and Vietnamese, the back-translation against the English meaning). Above ~60 is usually good; compare models rather than trusting the number.",
+        ),
     ] {
         let keys: Vec<&(String, String)> = order.iter().filter(|(k, _)| k == kind).collect();
         if keys.is_empty() {
             continue;
         }
-        parts.push_str(&format!("<h2>{title}</h2><p class='intro'>{}</p>", esc(intro)));
+        parts.push_str(&format!(
+            "<h2>{title}</h2><p class='intro'>{}</p>",
+            esc(intro)
+        ));
         for key in keys {
             let map = &by[key];
             let first = map.values().next().unwrap();
             let mut head = format!("<h3>{}</h3>", esc(&key.1));
             if kind == "coding" {
-                head.push_str(&format!("<div class='q'>{}</div>", esc(first.get("prompt").and_then(|v| v.as_str()).unwrap_or(""))));
+                head.push_str(&format!(
+                    "<div class='q'>{}</div>",
+                    esc(first.get("prompt").and_then(|v| v.as_str()).unwrap_or(""))
+                ));
             } else if kind == "chat" {
                 if let Some(hist) = first.get("history").and_then(|v| v.as_array()) {
                     for h in hist {
                         let role = h.get("role").and_then(|v| v.as_str()).unwrap_or("");
                         let ct = h.get("content").and_then(|v| v.as_str()).unwrap_or("");
-                        head.push_str(&format!("<div class='h'><b>{}:</b> {}</div>", esc(role), esc(ct)));
+                        head.push_str(&format!(
+                            "<div class='h'><b>{}:</b> {}</div>",
+                            esc(role),
+                            esc(ct)
+                        ));
                     }
                 }
-                head.push_str(&format!("<div class='q'><b>user:</b> {}</div>", esc(first.get("prompt").and_then(|v| v.as_str()).unwrap_or(""))));
+                head.push_str(&format!(
+                    "<div class='q'><b>user:</b> {}</div>",
+                    esc(first.get("prompt").and_then(|v| v.as_str()).unwrap_or(""))
+                ));
             } else {
                 let s = first.get("src_lang").and_then(|v| v.as_str()).unwrap_or("");
                 let t = first.get("tgt_lang").and_then(|v| v.as_str()).unwrap_or("");
                 let src = first.get("source").and_then(|v| v.as_str()).unwrap_or("");
                 let gloss = first.get("gloss").and_then(|v| v.as_str()).unwrap_or("");
                 let ref_s = first.get("reference").and_then(|v| v.as_str());
-                head.push_str(&format!("<div class='q'><b>{} → {}</b><br>{}", esc(lang_name(s)), esc(lang_name(t)), esc(src)));
+                head.push_str(&format!(
+                    "<div class='q'><b>{} → {}</b><br>{}",
+                    esc(lang_name(s)),
+                    esc(lang_name(t)),
+                    esc(src)
+                ));
                 if ref_s != Some(gloss) {
                     head.push_str(&format!("<div class='gl'>Meaning: {}</div>", esc(gloss)));
                 }
@@ -488,12 +700,19 @@ fn write_report(results: &Value, path: &PathBuf) {
                     continue;
                 };
                 if let Some(err) = it.get("error").and_then(|v| v.as_str()) {
-                    cells.push_str(&format!("<td>{}<pre>{}</pre></td>", badge(false, "error"), esc(err)));
+                    cells.push_str(&format!(
+                        "<td>{}<pre>{}</pre></td>",
+                        badge(false, "error"),
+                        esc(err)
+                    ));
                     continue;
                 }
                 let mut c = String::new();
                 if kind == "coding" {
-                    if let (Some(p), Some(t)) = (it.get("passed").and_then(|v| v.as_u64()), it.get("total").and_then(|v| v.as_u64())) {
+                    if let (Some(p), Some(t)) = (
+                        it.get("passed").and_then(|v| v.as_u64()),
+                        it.get("total").and_then(|v| v.as_u64()),
+                    ) {
                         c.push_str(&badge(p == t, &format!("{p}/{t} tests")));
                     }
                     c.push_str(&format!(
@@ -505,7 +724,10 @@ fn write_report(results: &Value, path: &PathBuf) {
                     let ok = it.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
                     let chk = it.get("check").and_then(|v| v.as_str()).unwrap_or("");
                     c.push_str(&badge(ok, &format!("{} {chk}", if ok { "✓" } else { "✗" })));
-                    c.push_str(&format!("<div class='a'>{}</div>", esc(it.get("output").and_then(|v| v.as_str()).unwrap_or(""))));
+                    c.push_str(&format!(
+                        "<div class='a'>{}</div>",
+                        esc(it.get("output").and_then(|v| v.as_str()).unwrap_or(""))
+                    ));
                 } else {
                     if let Some(sc) = it.get("score").and_then(|v| v.as_f64()) {
                         c.push_str(&badge(sc >= 55.0, &format!("chrF {sc}")));
@@ -514,27 +736,49 @@ fn write_report(results: &Value, path: &PathBuf) {
                         let tl = it.get("tgt_lang").and_then(|v| v.as_str()).unwrap_or("");
                         c.push_str(&badge(false, &format!("not in {} script", lang_name(tl))));
                     }
-                    c.push_str(&format!("<div class='a big'>{}</div>", esc(it.get("output").and_then(|v| v.as_str()).unwrap_or(""))));
+                    c.push_str(&format!(
+                        "<div class='a big'>{}</div>",
+                        esc(it.get("output").and_then(|v| v.as_str()).unwrap_or(""))
+                    ));
                     if let Some(back) = it.get("back").and_then(|v| v.as_str()) {
                         let by_m = it.get("back_by").and_then(|v| v.as_str()).unwrap_or("");
-                        c.push_str(&format!("<div class='gl'>Back to English ({}): {}</div>", esc(by_m), esc(back)));
+                        c.push_str(&format!(
+                            "<div class='gl'>Back to English ({}): {}</div>",
+                            esc(by_m),
+                            esc(back)
+                        ));
                     }
                 }
                 cells.push_str(&format!("<td>{c}{}</td>", speed_html(it)));
             }
-            let ths: String = models.iter().map(|m| format!("<th>{}</th>", esc(m))).collect();
-            parts.push_str(&format!("{head}<table><tr>{ths}</tr><tr>{cells}</tr></table>"));
+            let ths: String = models
+                .iter()
+                .map(|m| format!("<th>{}</th>", esc(m)))
+                .collect();
+            parts.push_str(&format!(
+                "{head}<table><tr>{ths}</tr><tr>{cells}</tr></table>"
+            ));
         }
     }
 
     let srows: String = summarize(results)
         .into_iter()
         .map(|(m, c, ch, tr, tps, err)| {
-            format!("<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{err}</td></tr>", esc(&m), esc(&c), esc(&ch), esc(&tr), esc(&tps))
+            format!(
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td><td>{err}</td></tr>",
+                esc(&m),
+                esc(&c),
+                esc(&ch),
+                esc(&tr),
+                esc(&tps)
+            )
         })
         .collect();
     let stamp = results.get("stamp").and_then(|v| v.as_str()).unwrap_or("");
-    let fast = results.get("fast").and_then(|v| v.as_bool()).unwrap_or(false);
+    let fast = results
+        .get("fast")
+        .and_then(|v| v.as_bool())
+        .unwrap_or(false);
     let doc = format!(
         "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Model test {stamp}</title>\
         <style>\
@@ -579,8 +823,14 @@ pub async fn run_bench_streaming(
 ) -> Result<()> {
     let para = "The regional parliament debated a proposal on Tuesday to expand public transport funding, \
                 with supporters citing congestion data and opponents warning about the cost to taxpayers. ";
-    let text = (0..60).map(|i| format!("[{i}] {para}")).collect::<Vec<_>>().join(" ");
-    let req_model = if model.starts_with("qwen3.5") || model.starts_with("qwen3.6") || model.starts_with("qwen4") {
+    let text = (0..60)
+        .map(|i| format!("[{i}] {para}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let req_model = if model.starts_with("qwen3.5")
+        || model.starts_with("qwen3.6")
+        || model.starts_with("qwen4")
+    {
         format!("{model}:fast")
     } else {
         model.to_string()
@@ -604,8 +854,16 @@ pub async fn run_bench_streaming(
             })
             .await
             .map_err(|e| anyhow::anyhow!(e))?;
-        let rps = st.timings.get("prompt_per_second").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let pps = st.timings.get("predicted_per_second").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let rps = st
+            .timings
+            .get("prompt_per_second")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let pps = st
+            .timings
+            .get("predicted_per_second")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
         let _ = tx.send(BenchEvent::RunDone(BenchRunResult {
             run,
             reading_tps: rps,
@@ -689,14 +947,16 @@ pub enum EvalEvent {
 fn summarize_rows(results: &Value) -> Vec<EvalSummaryRow> {
     summarize(results)
         .into_iter()
-        .map(|(model, coding, chat, translation, tps, errors)| EvalSummaryRow {
-            model,
-            coding,
-            chat,
-            translation,
-            tps,
-            errors,
-        })
+        .map(
+            |(model, coding, chat, translation, tps, errors)| EvalSummaryRow {
+                model,
+                coding,
+                chat,
+                translation,
+                tps,
+                errors,
+            },
+        )
         .collect()
 }
 
@@ -709,11 +969,18 @@ async fn ask_silent(
     tx: &tokio::sync::mpsc::UnboundedSender<EvalEvent>,
     label: &str,
 ) -> Result<(String, Value), (bool, String)> {
-    let thinking = model.starts_with("qwen3.5") || model.starts_with("qwen3.6") || model.starts_with("qwen4");
-    let mid = if fast && thinking { format!("{model}:fast") } else { model.to_string() };
+    let thinking =
+        model.starts_with("qwen3.5") || model.starts_with("qwen3.6") || model.starts_with("qwen4");
+    let mid = if fast && thinking {
+        format!("{model}:fast")
+    } else {
+        model.to_string()
+    };
     let mut body = json!({"model": mid, "messages": msgs});
     if let Some(mx) = max_tokens {
-        body.as_object_mut().unwrap().insert("max_tokens".into(), json!(mx));
+        body.as_object_mut()
+            .unwrap()
+            .insert("max_tokens".into(), json!(mx));
     }
     let tx_ev = tx.clone();
     let label_owned = label.to_string();
@@ -756,7 +1023,10 @@ pub async fn run_eval_streaming(
         let s = sp.next().unwrap_or("");
         let t = sp.next().unwrap_or("");
         if source_texts(s).is_none()
-            || !matches!(t, "en" | "ja" | "es" | "pt" | "zh" | "fr" | "hi" | "de" | "th" | "km" | "vi")
+            || !matches!(
+                t,
+                "en" | "ja" | "es" | "pt" | "zh" | "fr" | "hi" | "de" | "th" | "km" | "vi"
+            )
         {
             bail!("Unknown pair '{p}'.");
         }
@@ -785,7 +1055,11 @@ pub async fn run_eval_streaming(
             let s = sp.next().unwrap_or("").to_string();
             let t = sp.next().unwrap_or("").to_string();
             for i in 0..GLOSS.len() {
-                plan.push(PlanItem::Translation { s: s.clone(), t: t.clone(), i });
+                plan.push(PlanItem::Translation {
+                    s: s.clone(),
+                    t: t.clone(),
+                    i,
+                });
             }
         }
     }
@@ -869,8 +1143,11 @@ pub async fn run_eval_streaming(
                     }
                 }
                 PlanItem::Chat(task) => {
-                    let msgs_json: Vec<Value> =
-                        task.msgs.iter().map(|(r, c)| json!({"role": r, "content": c})).collect();
+                    let msgs_json: Vec<Value> = task
+                        .msgs
+                        .iter()
+                        .map(|(r, c)| json!({"role": r, "content": c}))
+                        .collect();
                     let ask_res = tokio::select! {
                         r = ask_silent(&api, model, json!(msgs_json), config.fast, None, &tx, &label) => r,
                         _ = &mut cancel_rx => {
@@ -886,17 +1163,26 @@ pub async fn run_eval_streaming(
                                 if let Some(pat) = script_regex(task.check_val) {
                                     Regex::new(pat).unwrap().is_match(&clean)
                                 } else if task.check_val == "es" {
-                                    Regex::new(r"(?i)\b(el|la|que|de|y|una|un)\b").unwrap().is_match(&clean)
+                                    Regex::new(r"(?i)\b(el|la|que|de|y|una|un)\b")
+                                        .unwrap()
+                                        .is_match(&clean)
                                 } else {
-                                    Regex::new(r"(?i)\b(the|is|and|light)\b").unwrap().is_match(&clean)
+                                    Regex::new(r"(?i)\b(the|is|and|light)\b")
+                                        .unwrap()
+                                        .is_match(&clean)
                                 }
                             } else {
-                                Regex::new(&format!("(?i){}", task.check_val)).unwrap().is_match(&clean)
+                                Regex::new(&format!("(?i){}", task.check_val))
+                                    .unwrap()
+                                    .is_match(&clean)
                             };
                             let chk = if task.check_kind == "lang" {
                                 format!("answers in {}", lang_name(task.check_val))
                             } else {
-                                format!("mentions {}", task.check_val.split('|').next().unwrap_or(""))
+                                format!(
+                                    "mentions {}",
+                                    task.check_val.split('|').next().unwrap_or("")
+                                )
                             };
                             let hist: Vec<Value> = task.msgs[..task.msgs.len().saturating_sub(1)]
                                 .iter()
@@ -933,7 +1219,8 @@ pub async fn run_eval_streaming(
                         Ok((ans, sp)) => {
                             let clean = clean_text(&ans);
                             out_preview = clean.clone();
-                            let script_ok = script_regex(t).map(|pat| Regex::new(pat).unwrap().is_match(&clean));
+                            let script_ok = script_regex(t)
+                                .map(|pat| Regex::new(pat).unwrap().is_match(&clean));
                             item["src_lang"] = json!(s);
                             item["tgt_lang"] = json!(t);
                             item["source"] = json!(src);
@@ -971,12 +1258,23 @@ pub async fn run_eval_streaming(
                 }
             };
 
-            let tps = item.get("speed").and_then(|s| s.get("tps")).and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let secs = item.get("speed").and_then(|s| s.get("secs")).and_then(|v| v.as_f64()).unwrap_or(0.0);
+            let tps = item
+                .get("speed")
+                .and_then(|s| s.get("tps"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let secs = item
+                .get("speed")
+                .and_then(|s| s.get("secs"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
             if let Some(arr) = results.get_mut("items").and_then(|v| v.as_array_mut()) {
                 arr.push(item);
             }
-            let _ = fs::write(&jpath, serde_json::to_string_pretty(&results).unwrap_or_default());
+            let _ = fs::write(
+                &jpath,
+                serde_json::to_string_pretty(&results).unwrap_or_default(),
+            );
             let _ = tx.send(EvalEvent::ItemDone {
                 index: k,
                 total,
@@ -1026,7 +1324,11 @@ pub async fn run_eval_streaming(
             for (idx, it) in arr.iter().enumerate() {
                 if it.get("kind").and_then(|v| v.as_str()) == Some("translation")
                     && it.get("reference").is_none()
-                    && it.get("output").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false)
+                    && it
+                        .get("output")
+                        .and_then(|v| v.as_str())
+                        .map(|s| !s.is_empty())
+                        .unwrap_or(false)
                 {
                     todo_indices.push(idx);
                 }
@@ -1049,7 +1351,11 @@ pub async fn run_eval_streaming(
                         it["gloss"].as_str().unwrap_or("").to_string(),
                     )
                 };
-                let judge = config.judge.as_deref().filter(|s| !s.is_empty()).unwrap_or(&m_name);
+                let judge = config
+                    .judge
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .unwrap_or(&m_name);
                 let msgs = json!([{"role": "user", "content": tr_prompt(&out_txt, "en")}]);
                 let label = format!("back-tr {}/{} {name}", j + 1, bt_total);
                 let ask_res = tokio::select! {
@@ -1069,12 +1375,21 @@ pub async fn run_eval_streaming(
                         Some(sc)
                     }
                     Err((_, e)) => {
-                        let flat: String = e.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(400).collect();
+                        let flat: String = e
+                            .split_whitespace()
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                            .chars()
+                            .take(400)
+                            .collect();
                         results["items"][*idx]["back"] = json!(format!("ERROR: {flat}"));
                         None
                     }
                 };
-                let _ = fs::write(&jpath, serde_json::to_string_pretty(&results).unwrap_or_default());
+                let _ = fs::write(
+                    &jpath,
+                    serde_json::to_string_pretty(&results).unwrap_or_default(),
+                );
                 let _ = tx.send(EvalEvent::BackTranslationUpdate {
                     done: j + 1,
                     total: bt_total,
@@ -1088,7 +1403,10 @@ pub async fn run_eval_streaming(
     }
 
     write_report(&results, &rpath);
-    let _ = fs::write(&jpath, serde_json::to_string_pretty(&results).unwrap_or_default());
+    let _ = fs::write(
+        &jpath,
+        serde_json::to_string_pretty(&results).unwrap_or_default(),
+    );
     let _ = tx.send(EvalEvent::Finished {
         report_path: rpath,
         summary: summarize_rows(&results),
@@ -1120,15 +1438,26 @@ pub async fn cmd_eval(
         bail!("No model given. Use --models NAME (see: llm models)");
     }
     let pairs_vec: Vec<String> = match pairs_opt {
-        Some(p) => p.split(',').map(|s| s.trim().to_string()).filter(|s| !s.is_empty()).collect(),
+        Some(p) => p
+            .split(',')
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .collect(),
         None => DEFAULT_PAIRS.iter().map(|s| s.to_string()).collect(),
     };
     for p in &pairs_vec {
         let mut sp = p.split('-');
         let s = sp.next().unwrap_or("");
         let t = sp.next().unwrap_or("");
-        if source_texts(s).is_none() || !matches!(t, "en" | "ja" | "es" | "pt" | "zh" | "fr" | "hi" | "de" | "th" | "km" | "vi") {
-            bail!("Unknown pair '{p}'. Sources: ja, es, pt, zh, fr, hi; targets: en, ja, es, pt, zh, fr, hi, de, th, km, vi");
+        if source_texts(s).is_none()
+            || !matches!(
+                t,
+                "en" | "ja" | "es" | "pt" | "zh" | "fr" | "hi" | "de" | "th" | "km" | "vi"
+            )
+        {
+            bail!(
+                "Unknown pair '{p}'. Sources: ja, es, pt, zh, fr, hi; targets: en, ja, es, pt, zh, fr, hi, de, th, km, vi"
+            );
         }
     }
 
@@ -1155,13 +1484,22 @@ pub async fn cmd_eval(
             let s = sp.next().unwrap_or("").to_string();
             let t = sp.next().unwrap_or("").to_string();
             for i in 0..GLOSS.len() {
-                plan.push(PlanItem::Translation { s: s.clone(), t: t.clone(), i });
+                plan.push(PlanItem::Translation {
+                    s: s.clone(),
+                    t: t.clone(),
+                    i,
+                });
             }
         }
     }
 
     let total = plan.len() * models.len();
-    eprintln!("{} tests x {} model(s). Report: {}", plan.len(), models.len(), rpath.display());
+    eprintln!(
+        "{} tests x {} model(s). Report: {}",
+        plan.len(),
+        models.len(),
+        rpath.display()
+    );
 
     let mut results = json!({
         "models": models,
@@ -1171,7 +1509,18 @@ pub async fn cmd_eval(
         "items": [],
     });
 
-    let run_fut = run_all(api, &models, &plan, total, judge_opt, fast, step, no_run, &mut results, &jpath);
+    let run_fut = run_all(
+        api,
+        &models,
+        &plan,
+        total,
+        judge_opt,
+        fast,
+        step,
+        no_run,
+        &mut results,
+        &jpath,
+    );
     tokio::select! {
         _ = run_fut => {}
         _ = tokio::signal::ctrl_c() => {
@@ -1240,7 +1589,11 @@ async fn run_all(
                     }
                 }
                 PlanItem::Chat(task) => {
-                    let msgs_json: Vec<Value> = task.msgs.iter().map(|(r, c)| json!({"role": r, "content": c})).collect();
+                    let msgs_json: Vec<Value> = task
+                        .msgs
+                        .iter()
+                        .map(|(r, c)| json!({"role": r, "content": c}))
+                        .collect();
                     match ask(api, model, json!(msgs_json), fast, None).await {
                         Ok((ans, sp)) => {
                             let clean = clean_text(&ans);
@@ -1248,17 +1601,26 @@ async fn run_all(
                                 if let Some(pat) = script_regex(task.check_val) {
                                     Regex::new(pat).unwrap().is_match(&clean)
                                 } else if task.check_val == "es" {
-                                    Regex::new(r"(?i)\b(el|la|que|de|y|una|un)\b").unwrap().is_match(&clean)
+                                    Regex::new(r"(?i)\b(el|la|que|de|y|una|un)\b")
+                                        .unwrap()
+                                        .is_match(&clean)
                                 } else {
-                                    Regex::new(r"(?i)\b(the|is|and|light)\b").unwrap().is_match(&clean)
+                                    Regex::new(r"(?i)\b(the|is|and|light)\b")
+                                        .unwrap()
+                                        .is_match(&clean)
                                 }
                             } else {
-                                Regex::new(&format!("(?i){}", task.check_val)).unwrap().is_match(&clean)
+                                Regex::new(&format!("(?i){}", task.check_val))
+                                    .unwrap()
+                                    .is_match(&clean)
                             };
                             let chk = if task.check_kind == "lang" {
                                 format!("answers in {}", lang_name(task.check_val))
                             } else {
-                                format!("mentions {}", task.check_val.split('|').next().unwrap_or(""))
+                                format!(
+                                    "mentions {}",
+                                    task.check_val.split('|').next().unwrap_or("")
+                                )
                             };
                             let hist: Vec<Value> = task.msgs[..task.msgs.len().saturating_sub(1)]
                                 .iter()
@@ -1285,14 +1647,18 @@ async fn run_all(
                     match ask(api, model, msgs, true, Some(600)).await {
                         Ok((ans, sp)) => {
                             let clean = clean_text(&ans);
-                            let script_ok = script_regex(t).map(|pat| Regex::new(pat).unwrap().is_match(&clean));
+                            let script_ok = script_regex(t)
+                                .map(|pat| Regex::new(pat).unwrap().is_match(&clean));
                             item["src_lang"] = json!(s);
                             item["tgt_lang"] = json!(t);
                             item["source"] = json!(src);
                             item["gloss"] = json!(GLOSS[*i]);
                             item["output"] = json!(clean);
                             item["speed"] = sp;
-                            item["script_ok"] = match script_ok { Some(b) => json!(b), None => Value::Null };
+                            item["script_ok"] = match script_ok {
+                                Some(b) => json!(b),
+                                None => Value::Null,
+                            };
                             let mut v = if let Some(refs) = reference_texts(t) {
                                 let sc = (chrf(&clean, refs[*i]) * 10.0).round() / 10.0;
                                 item["reference"] = json!(refs[*i]);
@@ -1315,13 +1681,33 @@ async fn run_all(
                 }
             };
 
-            let tps = item.get("speed").and_then(|s| s.get("tps")).and_then(|v| v.as_f64()).unwrap_or(0.0);
-            let secs = item.get("speed").and_then(|s| s.get("secs")).and_then(|v| v.as_f64()).unwrap_or(0.0);
-            eprintln!("  [{k}/{total}] {kind:<11} {name:<16} {tps:5.1} tok/s  {secs:5.1}s  {verdict}");
+            let tps = item
+                .get("speed")
+                .and_then(|s| s.get("tps"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            let secs = item
+                .get("speed")
+                .and_then(|s| s.get("secs"))
+                .and_then(|v| v.as_f64())
+                .unwrap_or(0.0);
+            eprintln!(
+                "  [{k}/{total}] {kind:<11} {name:<16} {tps:5.1} tok/s  {secs:5.1}s  {verdict}"
+            );
             if step {
-                let out_s: String = item.get("output").and_then(|v| v.as_str()).unwrap_or("").chars().take(1500).collect();
+                let out_s: String = item
+                    .get("output")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .chars()
+                    .take(1500)
+                    .collect();
                 eprintln!("\n{out_s}\n");
-                if let Some(lg) = item.get("log").and_then(|v| v.as_str()).filter(|s| !s.is_empty()) {
+                if let Some(lg) = item
+                    .get("log")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                {
                     eprintln!("{lg}\n");
                 }
                 eprint!("  Enter for the next test (Ctrl+C to stop) ");
@@ -1332,7 +1718,10 @@ async fn run_all(
             if let Some(arr) = results.get_mut("items").and_then(|v| v.as_array_mut()) {
                 arr.push(item);
             }
-            let _ = fs::write(jpath, serde_json::to_string_pretty(results).unwrap_or_default());
+            let _ = fs::write(
+                jpath,
+                serde_json::to_string_pretty(results).unwrap_or_default(),
+            );
             if conn_err {
                 break;
             }
@@ -1345,14 +1734,21 @@ async fn run_all(
         for (idx, it) in arr.iter().enumerate() {
             if it.get("kind").and_then(|v| v.as_str()) == Some("translation")
                 && it.get("reference").is_none()
-                && it.get("output").and_then(|v| v.as_str()).map(|s| !s.is_empty()).unwrap_or(false)
+                && it
+                    .get("output")
+                    .and_then(|v| v.as_str())
+                    .map(|s| !s.is_empty())
+                    .unwrap_or(false)
             {
                 todo_indices.push(idx);
             }
         }
     }
     if !todo_indices.is_empty() {
-        eprintln!("\n== back-translation to English for checking ({} items)", todo_indices.len());
+        eprintln!(
+            "\n== back-translation to English for checking ({} items)",
+            todo_indices.len()
+        );
         for (j, idx) in todo_indices.iter().enumerate() {
             let (out_txt, m_name, name, gloss) = {
                 let it = &results["items"][*idx];
@@ -1372,14 +1768,27 @@ async fn run_all(
                     results["items"][*idx]["back"] = json!(cb);
                     results["items"][*idx]["back_by"] = json!(judge);
                     results["items"][*idx]["score"] = json!(sc);
-                    eprintln!("  [{}/{}] {m_name} {name:<10} back-chrF {sc}", j + 1, todo_indices.len());
+                    eprintln!(
+                        "  [{}/{}] {m_name} {name:<10} back-chrF {sc}",
+                        j + 1,
+                        todo_indices.len()
+                    );
                 }
                 Err((_, e)) => {
-                    let flat: String = e.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(400).collect();
+                    let flat: String = e
+                        .split_whitespace()
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                        .chars()
+                        .take(400)
+                        .collect();
                     results["items"][*idx]["back"] = json!(format!("ERROR: {flat}"));
                 }
             }
-            let _ = fs::write(jpath, serde_json::to_string_pretty(results).unwrap_or_default());
+            let _ = fs::write(
+                jpath,
+                serde_json::to_string_pretty(results).unwrap_or_default(),
+            );
         }
     }
 }
@@ -1404,8 +1813,14 @@ pub async fn cmd_bench(api: &ApiClient, model_opt: Option<&str>) -> Result<()> {
         .unwrap_or_else(|| api.cfg.default_model());
     let para = "The regional parliament debated a proposal on Tuesday to expand public transport funding, \
                 with supporters citing congestion data and opponents warning about the cost to taxpayers. ";
-    let text = (0..60).map(|i| format!("[{i}] {para}")).collect::<Vec<_>>().join(" ");
-    let req_model = if model.starts_with("qwen3.5") || model.starts_with("qwen3.6") || model.starts_with("qwen4") {
+    let text = (0..60)
+        .map(|i| format!("[{i}] {para}"))
+        .collect::<Vec<_>>()
+        .join(" ");
+    let req_model = if model.starts_with("qwen3.5")
+        || model.starts_with("qwen3.6")
+        || model.starts_with("qwen4")
+    {
         format!("{model}:fast")
     } else {
         model.clone()
@@ -1418,13 +1833,33 @@ pub async fn cmd_bench(api: &ApiClient, model_opt: Option<&str>) -> Result<()> {
     });
     eprintln!("Speed test for {model} (first run includes loading the model) ...");
     for run in 1..=2 {
-        let (_, st) = api.stream_chat(body.clone(), false, false).await.map_err(|e| anyhow::anyhow!(e))?;
-        let rps = st.timings.get("prompt_per_second").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let pps = st.timings.get("predicted_per_second").and_then(|v| v.as_f64()).unwrap_or(0.0);
-        let extra = if run == 1 { format!(" · {:.0}s until first output", st.t_load) } else { String::new() };
-        eprintln!("  run {run}: reading {} tok/s · writing {pps:.1} tok/s{extra}", crate::api::fmt_num(rps.round() as u64));
+        let (_, st) = api
+            .stream_chat(body.clone(), false, false)
+            .await
+            .map_err(|e| anyhow::anyhow!(e))?;
+        let rps = st
+            .timings
+            .get("prompt_per_second")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let pps = st
+            .timings
+            .get("predicted_per_second")
+            .and_then(|v| v.as_f64())
+            .unwrap_or(0.0);
+        let extra = if run == 1 {
+            format!(" · {:.0}s until first output", st.t_load)
+        } else {
+            String::new()
+        };
+        eprintln!(
+            "  run {run}: reading {} tok/s · writing {pps:.1} tok/s{extra}",
+            crate::api::fmt_num(rps.round() as u64)
+        );
     }
-    eprintln!("  (writing speed is what you feel while it answers; reading speed decides the wait before it starts)");
+    eprintln!(
+        "  (writing speed is what you feel while it answers; reading speed decides the wait before it starts)"
+    );
     Ok(())
 }
 

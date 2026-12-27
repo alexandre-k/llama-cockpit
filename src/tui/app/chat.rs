@@ -40,7 +40,11 @@ impl App {
             return;
         }
         if raw == "/avatar" || raw.starts_with("/avatar ") {
-            let arg = raw.strip_prefix("/avatar").unwrap_or("").trim().to_ascii_lowercase();
+            let arg = raw
+                .strip_prefix("/avatar")
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
             self.chat.avatar_enabled = match arg.as_str() {
                 "on" | "1" | "true" => true,
                 "off" | "0" | "false" => false,
@@ -50,14 +54,22 @@ impl App {
                 role: ChatRole::Notice,
                 content: format!(
                     "(video-maker avatar: {} · ws: {})",
-                    if self.chat.avatar_enabled { "ON" } else { "OFF" },
+                    if self.chat.avatar_enabled {
+                        "ON"
+                    } else {
+                        "OFF"
+                    },
                     self.video_maker.ws_url
                 ),
             });
             return;
         }
         if raw == "/mode" || raw.starts_with("/mode ") {
-            let arg = raw.strip_prefix("/mode").unwrap_or("").trim().to_ascii_lowercase();
+            let arg = raw
+                .strip_prefix("/mode")
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
             match arg.as_str() {
                 "llm" | "chat" => self.chat.avatar_mode = AvatarMode::Llm,
                 "repeat" | "promo" | "script" => self.chat.avatar_mode = AvatarMode::Repeat,
@@ -70,7 +82,11 @@ impl App {
             return;
         }
         if raw == "/record" || raw.starts_with("/record ") {
-            let arg = raw.strip_prefix("/record").unwrap_or("").trim().to_ascii_lowercase();
+            let arg = raw
+                .strip_prefix("/record")
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
             self.chat.avatar_record = match arg.as_str() {
                 "on" | "1" | "true" => true,
                 "off" | "0" | "false" => false,
@@ -86,7 +102,11 @@ impl App {
             return;
         }
         if raw == "/lang" || raw.starts_with("/lang ") {
-            let arg = raw.strip_prefix("/lang").unwrap_or("").trim().to_ascii_lowercase();
+            let arg = raw
+                .strip_prefix("/lang")
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
             if matches!(arg.as_str(), "en" | "ja" | "fr") {
                 self.chat.avatar_lang = arg;
                 self.chat.history.push(ChatMessage {
@@ -103,7 +123,8 @@ impl App {
         }
         if raw == "/voice" || raw.starts_with("/voice ") {
             let arg = raw.strip_prefix("/voice").unwrap_or("").trim();
-            if arg.is_empty() || arg.eq_ignore_ascii_case("off") || arg.eq_ignore_ascii_case("none") {
+            if arg.is_empty() || arg.eq_ignore_ascii_case("off") || arg.eq_ignore_ascii_case("none")
+            {
                 self.chat.avatar_voice = None;
             } else {
                 self.chat.avatar_voice = Some(arg.to_string());
@@ -172,7 +193,10 @@ impl App {
                 save_chat_session(&self.cfg.llm_home, &self.chat);
                 let sessions = list_saved_chat_sessions(&self.cfg.llm_home);
                 if sessions.is_empty() {
-                    self.toast("No saved conversations in ~/llm/chats yet.", ToastKind::Info);
+                    self.toast(
+                        "No saved conversations in ~/llm/chats yet.",
+                        ToastKind::Info,
+                    );
                 } else {
                     self.open_modal(Modal::ChatHistory {
                         sessions,
@@ -185,7 +209,11 @@ impl App {
         }
 
         if raw == "/memory" || raw.starts_with("/memory ") {
-            let arg = raw.strip_prefix("/memory").unwrap_or("").trim().to_ascii_lowercase();
+            let arg = raw
+                .strip_prefix("/memory")
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
             match arg.as_str() {
                 "on" => self.chat.memory_enabled = true,
                 "off" => self.chat.memory_enabled = false,
@@ -202,14 +230,22 @@ impl App {
                 role: ChatRole::Notice,
                 content: format!(
                     "(automatic memory recall {})",
-                    if self.chat.memory_enabled { "on" } else { "off" }
+                    if self.chat.memory_enabled {
+                        "on"
+                    } else {
+                        "off"
+                    }
                 ),
             });
             return;
         }
 
         if raw == "/remember" || raw.starts_with("/remember ") {
-            let text = raw.strip_prefix("/remember").unwrap_or("").trim().to_string();
+            let text = raw
+                .strip_prefix("/remember")
+                .unwrap_or("")
+                .trim()
+                .to_string();
             if text.is_empty() {
                 self.chat.history.push(ChatMessage {
                     role: ChatRole::Notice,
@@ -241,7 +277,11 @@ impl App {
         }
 
         if raw == "/memories" || raw.starts_with("/memories ") {
-            let q = raw.strip_prefix("/memories").unwrap_or("").trim().to_string();
+            let q = raw
+                .strip_prefix("/memories")
+                .unwrap_or("")
+                .trim()
+                .to_string();
             self.open_memory_modal(q);
             return;
         }
@@ -250,7 +290,9 @@ impl App {
             let id_str = raw.strip_prefix("/forget").unwrap_or("").trim();
             match id_str.parse::<i64>() {
                 Ok(id) => {
-                    match crate::memory::MemoryStore::open(&self.cfg.llm_home).and_then(|s| s.delete(id)) {
+                    match crate::memory::MemoryStore::open(&self.cfg.llm_home)
+                        .and_then(|s| s.delete(id))
+                    {
                         Ok(true) => self.chat.history.push(ChatMessage {
                             role: ChatRole::Notice,
                             content: format!("(deleted memory #{id})"),
@@ -259,7 +301,9 @@ impl App {
                             role: ChatRole::Notice,
                             content: format!("(memory #{id} not found)"),
                         }),
-                        Err(e) => self.toast(format!("Memory delete failed: {e}"), ToastKind::Error),
+                        Err(e) => {
+                            self.toast(format!("Memory delete failed: {e}"), ToastKind::Error)
+                        }
                     }
                 }
                 Err(_) => {
@@ -281,7 +325,10 @@ impl App {
         }
 
         if self.chat.streaming {
-            self.toast("Wait for current reply or press Esc to cancel.", ToastKind::Warn);
+            self.toast(
+                "Wait for current reply or press Esc to cancel.",
+                ToastKind::Warn,
+            );
             return;
         }
         self.chat.push_user_message(raw.clone());
@@ -297,7 +344,10 @@ impl App {
 
     pub(super) fn retry_last_chat(&mut self) {
         if self.chat.streaming {
-            self.toast("Wait for current reply or press Esc to cancel.", ToastKind::Warn);
+            self.toast(
+                "Wait for current reply or press Esc to cancel.",
+                ToastKind::Warn,
+            );
             return;
         }
         let Some(user_idx) = self
@@ -358,7 +408,11 @@ impl App {
             content: format!(
                 "(sent {count} chunk{} to video-maker [repeat{}])",
                 if count == 1 { "" } else { "s" },
-                if self.chat.avatar_record { " · REC" } else { "" }
+                if self.chat.avatar_record {
+                    " · REC"
+                } else {
+                    ""
+                }
             ),
         });
     }
@@ -458,7 +512,11 @@ impl App {
         let avatar_lang = self.chat.avatar_lang.clone();
         let avatar_voice = self.chat.avatar_voice.clone();
         let turn_id = uuid::Uuid::new_v4().to_string();
-        self.chat.active_turn_id = if avatar_enabled { Some(turn_id.clone()) } else { None };
+        self.chat.active_turn_id = if avatar_enabled {
+            Some(turn_id.clone())
+        } else {
+            None
+        };
         let vm = self.video_maker.clone();
         self.chat_handle = Some(tokio::spawn(async move {
             let mut messages = base_messages;
@@ -561,7 +619,10 @@ impl App {
         for msg in self.chat.history.iter().rev() {
             for word in msg.content.split_whitespace().rev() {
                 let clean = word.trim_matches(|c: char| {
-                    matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | '.' | ';')
+                    matches!(
+                        c,
+                        '"' | '\'' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | '.' | ';'
+                    )
                 });
                 if clean.starts_with("http://") || clean.starts_with("https://") {
                     return Some(clean.to_string());
@@ -594,7 +655,10 @@ impl App {
     pub(super) fn export_current_chat_markdown(&mut self, custom_path: Option<&str>) {
         match export_chat_markdown(&self.cfg.llm_home, &self.chat, custom_path) {
             Ok(path) => {
-                self.toast(format!("Exported chat to {}", path.display()), ToastKind::Ok);
+                self.toast(
+                    format!("Exported chat to {}", path.display()),
+                    ToastKind::Ok,
+                );
             }
             Err(e) => {
                 self.toast(format!("Export failed: {e}"), ToastKind::Warn);
@@ -624,13 +688,19 @@ impl App {
 
     pub(super) fn switch_chat_relative(&mut self, delta: isize) {
         if self.chat.streaming {
-            self.toast("Wait for current reply or press Esc to cancel.", ToastKind::Warn);
+            self.toast(
+                "Wait for current reply or press Esc to cancel.",
+                ToastKind::Warn,
+            );
             return;
         }
         save_chat_session(&self.cfg.llm_home, &self.chat);
         let sessions = list_saved_chat_sessions(&self.cfg.llm_home);
         if sessions.is_empty() {
-            self.toast("No saved conversations in ~/llm/chats yet.", ToastKind::Info);
+            self.toast(
+                "No saved conversations in ~/llm/chats yet.",
+                ToastKind::Info,
+            );
             return;
         }
         let cur_idx = self
@@ -732,7 +802,11 @@ impl App {
             KeyCode::Char('t') => {
                 self.chat.fast = !self.chat.fast;
                 self.toast(
-                    if self.chat.fast { "Thinking off (:fast)" } else { "Thinking on" },
+                    if self.chat.fast {
+                        "Thinking off (:fast)"
+                    } else {
+                        "Thinking on"
+                    },
                     ToastKind::Info,
                 );
             }
@@ -804,10 +878,7 @@ impl App {
                         .iter()
                         .map(|p| p.card.clone())
                         .collect();
-                    let selected = self
-                        .chat
-                        .mercari_sel
-                        .min(self.chat.mercari_cards.len() - 1);
+                    let selected = self.chat.mercari_sel.min(self.chat.mercari_cards.len() - 1);
                     self.open_modal(Modal::MercariZoom { cards, selected });
                 }
             }
@@ -834,7 +905,10 @@ impl App {
                 save_chat_session(&self.cfg.llm_home, &self.chat);
                 let sessions = list_saved_chat_sessions(&self.cfg.llm_home);
                 if sessions.is_empty() {
-                    self.toast("No saved conversations in ~/llm/chats yet.", ToastKind::Info);
+                    self.toast(
+                        "No saved conversations in ~/llm/chats yet.",
+                        ToastKind::Info,
+                    );
                 } else {
                     self.open_modal(Modal::ChatHistory {
                         sessions,
@@ -879,5 +953,4 @@ impl App {
             _ => {}
         }
     }
-
 }

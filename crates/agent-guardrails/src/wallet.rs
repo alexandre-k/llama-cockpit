@@ -4,10 +4,10 @@
 //! seed at `<llm_home>/cashu-seed` (mode 0600 on Unix). Used automatically when
 //! `LLM_CASHU_COMMAND` is unset.
 
+use cdk::Amount;
 use cdk::amount::SplitTarget;
 use cdk::nuts::{CurrencyUnit, PaymentMethod, Token};
 use cdk::wallet::{ReceiveOptions, SendOptions, Wallet};
-use cdk::Amount;
 use cdk_sqlite::WalletSqliteDatabase;
 use mcp_open_access::core::Redacted;
 use rand::RngCore;
@@ -38,8 +38,7 @@ fn load_or_create_seed(llm_home: &Path) -> Result<[u8; 64], String> {
     }
     let mut seed = [0u8; 64];
     rand::rngs::OsRng.fill_bytes(&mut seed);
-    std::fs::write(&path, seed)
-        .map_err(|e| format!("Could not write {}: {e}", path.display()))?;
+    std::fs::write(&path, seed).map_err(|e| format!("Could not write {}: {e}", path.display()))?;
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -68,7 +67,11 @@ pub async fn balance(llm_home: &Path, mint_url: &str) -> Result<u64, String> {
 }
 
 /// Create a Cashu token for `amount_sats` from the bundled wallet on `mint_url`.
-pub async fn send(llm_home: &Path, mint_url: &str, amount_sats: u64) -> Result<Redacted<String>, String> {
+pub async fn send(
+    llm_home: &Path,
+    mint_url: &str,
+    amount_sats: u64,
+) -> Result<Redacted<String>, String> {
     let wallet = open_wallet(llm_home, mint_url).await?;
     let bal = wallet
         .total_balance()
@@ -99,7 +102,12 @@ pub async fn mint_quote(
 ) -> Result<(String, String), String> {
     let wallet = open_wallet(llm_home, mint_url).await?;
     let quote = wallet
-        .mint_quote(PaymentMethod::BOLT11, Some(Amount::from(amount_sats)), None, None)
+        .mint_quote(
+            PaymentMethod::BOLT11,
+            Some(Amount::from(amount_sats)),
+            None,
+            None,
+        )
         .await
         .map_err(|e| format!("Mint quote failed: {e}"))?;
     Ok((quote.id, quote.request))
@@ -138,7 +146,8 @@ mod tests {
 
     #[tokio::test]
     async fn bundled_wallet_initializes_with_zero_balance() {
-        let dir = std::env::temp_dir().join(format!("llm-cashu-wallet-test-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("llm-cashu-wallet-test-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let bal = balance(&dir, DEFAULT_CASHU_MINT).await.unwrap();
         assert_eq!(bal, 0);

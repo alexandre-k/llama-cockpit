@@ -1,13 +1,13 @@
 //! Agent identity (RFC 9421 Ed25519 / Web Bot Auth) CLI & app integration
 //! (delegates core key management and HTTP signing to the `agent-identity` crate).
 
-use crate::config::{say, warn, AppConfig};
-use anyhow::{anyhow, bail, Context, Result};
+use crate::config::{AppConfig, say, warn};
+use anyhow::{Context, Result, anyhow, bail};
 use serde_json::Value;
 use std::fs;
 use std::path::PathBuf;
 
-pub use agent_identity::{public_jwk_of, write_private, IdentityStatus, Signing};
+pub use agent_identity::{IdentityStatus, Signing, public_jwk_of, write_private};
 
 #[derive(Clone, Debug)]
 pub struct Signer(agent_identity::Signer);
@@ -68,12 +68,25 @@ pub fn next_steps(cfg: &AppConfig) -> String {
 
 /// What a site says of who called, in words: `_meta["<site>/identity"]` on its results.
 pub fn read(result: &Value) -> Option<(bool, String)> {
-    let id = result["_meta"].as_object()?.iter().find(|(k, _)| k.ends_with("/identity"))?.1;
+    let id = result["_meta"]
+        .as_object()?
+        .iter()
+        .find(|(k, _)| k.ends_with("/identity"))?
+        .1;
     let word = |k: &str| crate::agent::clean(id[k].as_str().unwrap_or("?"));
     Some(match id["status"].as_str()? {
-        "verified" => (true, format!("The site recognised this agent: {}", word("agent"))),
-        "invalid" => (false, format!("The site refused the signature: {}", word("why"))),
-        _ => (false, format!("The site could not check the signature: {}", word("why"))),
+        "verified" => (
+            true,
+            format!("The site recognised this agent: {}", word("agent")),
+        ),
+        "invalid" => (
+            false,
+            format!("The site refused the signature: {}", word("why")),
+        ),
+        _ => (
+            false,
+            format!("The site could not check the signature: {}", word("why")),
+        ),
     })
 }
 
@@ -81,8 +94,14 @@ pub fn read(result: &Value) -> Option<(bool, String)> {
 
 pub async fn cmd_new(cfg: &AppConfig) -> Result<()> {
     if exists(cfg) {
-        let too = if crate::github::is_published(cfg) { " Your gist gets the new one if you re-publish." } else { "" };
-        let typed = crate::agent::ask_line(&format!("There is an agent key already. Replace it? Sites stop knowing the old one.{too} [y/N] "))?;
+        let too = if crate::github::is_published(cfg) {
+            " Your gist gets the new one if you re-publish."
+        } else {
+            ""
+        };
+        let typed = crate::agent::ask_line(&format!(
+            "There is an agent key already. Replace it? Sites stop knowing the old one.{too} [y/N] "
+        ))?;
         if !matches!(typed.as_str(), "y" | "Y" | "yes") {
             println!("Kept.");
             return Ok(());
@@ -91,7 +110,9 @@ pub async fn cmd_new(cfg: &AppConfig) -> Result<()> {
     let keyid = create(cfg)?;
     say(&format!("New agent key {keyid}"));
     println!("Next (choose one):");
-    println!("  - Standalone URL: llm agent identity address https://<domain>/.well-known/http-message-signatures-directory");
+    println!(
+        "  - Standalone URL: llm agent identity address https://<domain>/.well-known/http-message-signatures-directory"
+    );
     println!("  - GitHub Gist:    llm agent identity publish");
     Ok(())
 }
@@ -103,9 +124,15 @@ pub fn cmd_show(cfg: &AppConfig) -> Result<()> {
         println!("Key:         (none — run `llm agent identity new` to opt in)");
         return Ok(());
     }
-    println!("Address:     {}", address(cfg).unwrap_or_else(|| "(not set: use `address URL` or `publish`)".into()));
+    println!(
+        "Address:     {}",
+        address(cfg).unwrap_or_else(|| "(not set: use `address URL` or `publish`)".into())
+    );
     println!("Public file: {}", public_path(cfg).display());
-    print!("{}", fs::read_to_string(public_path(cfg)).unwrap_or_default());
+    print!(
+        "{}",
+        fs::read_to_string(public_path(cfg)).unwrap_or_default()
+    );
     Ok(())
 }
 
@@ -131,10 +158,14 @@ pub async fn cmd_check(cfg: &AppConfig, site: &str, bad: bool) -> Result<()> {
         Ok(()) => println!("Your address lists this key."),
         Err(e) => warn(&format!("Sites won't recognise this agent yet: {e}")),
     }
-    let (client, _) = crate::agent::Client::connect(site, Some(signer)).await.map_err(|e| anyhow!(e))?;
+    let (client, _) = crate::agent::Client::connect(site, Some(signer))
+        .await
+        .map_err(|e| anyhow!(e))?;
     match client.identity {
         Some((true, words)) => say(&words),
-        Some((false, words)) if bad && published.is_ok() => say(&format!("{words}. That is right: it was wrong on purpose.")),
+        Some((false, words)) if bad && published.is_ok() => {
+            say(&format!("{words}. That is right: it was wrong on purpose."))
+        }
         Some((false, words)) => bail!("{words}"),
         None => bail!("The site says nothing about who called."),
     }

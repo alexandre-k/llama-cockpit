@@ -24,38 +24,294 @@ pub struct CatalogEntry {
 }
 
 pub const CATALOG: &[CatalogEntry] = &[
-    CatalogEntry { name: "qwen3.5-0.8b", file: "Qwen3.5-0.8B-Q4_K_M.gguf", repo: "unsloth/Qwen3.5-0.8B-GGUF", gb: "0.6", ram: 1, what: "fastest (100+ tok/s): simple chat and short translations only", mmproj: "mmproj-F16.gguf" },
-    CatalogEntry { name: "qwen3.5-2b", file: "Qwen3.5-2B-Q4_K_M.gguf", repo: "unsloth/Qwen3.5-2B-GGUF", gb: "1.3", ram: 1, what: "very fast (~70 tok/s): everyday chat, translation; with --vision: fast image reading", mmproj: "mmproj-F16.gguf" },
-    CatalogEntry { name: "qwen3.5-4b", file: "Qwen3.5-4B-Q4_K_M.gguf", repo: "unsloth/Qwen3.5-4B-GGUF", gb: "2.7", ram: 1, what: "fast (~40 tok/s): fits fully on a 4 GB GPU", mmproj: "mmproj-F16.gguf" },
-    CatalogEntry { name: "qwen3.5-9b", file: "Qwen_Qwen3.5-9B-Q4_K_M.gguf", repo: "bartowski/Qwen_Qwen3.5-9B-GGUF", gb: "6.2", ram: 7, what: "math and physics step by step, teaching, light coding (~8 tok/s)", mmproj: "mmproj-Qwen_Qwen3.5-9B-f16.gguf" },
-    CatalogEntry { name: "qwen3.5-35b", file: "Qwen3.5-35B-A3B-UD-Q3_K_XL.gguf", repo: "unsloth/Qwen3.5-35B-A3B-GGUF", gb: "16.6", ram: 18, what: "TIGHT: MoE, stronger Japanese and tool use (~18 tok/s)", mmproj: "mmproj-F16.gguf" },
-    CatalogEntry { name: "qwen3.6-35b", file: "Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf", repo: "unsloth/Qwen3.6-35B-A3B-GGUF", gb: "13.2", ram: 14, what: "deep: 35B MoE, experts in RAM (~20 tok/s)", mmproj: "mmproj-F16.gguf" },
-    CatalogEntry { name: "qwen3.6-35b-q4", file: "Qwen3.6-35B-A3B-UD-IQ4_XS.gguf", repo: "unsloth/Qwen3.6-35B-A3B-GGUF", gb: "17.7", ram: 19, what: "TIGHT: deep, higher quality: needs more free RAM (~16 tok/s)", mmproj: "mmproj-F16.gguf" },
-    CatalogEntry { name: "gemma4-e2b", file: "gemma-4-E2B-it-Q4_K_M.gguf", repo: "unsloth/gemma-4-E2B-it-GGUF", gb: "3.1", ram: 2, what: "Google, fast (~30 tok/s), 140+ languages; with --vision: images", mmproj: "mmproj-F16.gguf" },
-    CatalogEntry { name: "gemma4-e4b", file: "google_gemma-4-E4B-it-Q4_K_M.gguf", repo: "bartowski/google_gemma-4-E4B-it-GGUF", gb: "5.4", ram: 6, what: "Google, small chat that reads images (~10 tok/s)", mmproj: "mmproj-google_gemma-4-E4B-it-f16.gguf" },
-    CatalogEntry { name: "gemma4-26b", file: "gemma-4-26B-A4B-it-UD-IQ4_XS.gguf", repo: "unsloth/gemma-4-26B-A4B-it-GGUF", gb: "13.6", ram: 15, what: "Google MoE (3.8B active): second opinion next to Qwen3.6, ~12-20 tok/s", mmproj: "mmproj-F16.gguf" },
-    CatalogEntry { name: "gemma4-26b-qat", file: "gemma-4-26B_q4_0-it.gguf", repo: "google/gemma-4-26B-A4B-it-qat-q4_0-gguf", gb: "14.4", ram: 16, what: "Google's own quantization-aware Q4_0 of Gemma 4 26B (~12 tok/s)", mmproj: "gemma-4-26B-it-mmproj.gguf" },
-    CatalogEntry { name: "gpt-oss-20b", file: "gpt-oss-20b-MXFP4.gguf", repo: "ggml-org/gpt-oss-20b-GGUF", gb: "12.1", ram: 13, what: "OpenAI MoE: reasoning, coding and tool use (~18 tok/s)", mmproj: "" },
-    CatalogEntry { name: "qwen3-coder-30b", file: "Qwen3-Coder-30B-A3B-Instruct-Q3_K_M.gguf", repo: "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF", gb: "14.7", ram: 16, what: "TIGHT: coding help and agent-style coding, MoE (~18 tok/s)", mmproj: "" },
-    CatalogEntry { name: "devstral-24b", file: "mistralai_Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf", repo: "bartowski/mistralai_Devstral-Small-2-24B-Instruct-2512-GGUF", gb: "14.3", ram: 15, what: "coding agent for real projects; dense 24B, slow (~3 tok/s)", mmproj: "" },
-    CatalogEntry { name: "phi4-reasoning", file: "microsoft_Phi-4-reasoning-plus-Q4_K_M.gguf", repo: "bartowski/microsoft_Phi-4-reasoning-plus-GGUF", gb: "9.1", ram: 10, what: "hard math and logic problems; dense 15B (~4 tok/s)", mmproj: "" },
-    CatalogEntry { name: "hy-mt2-1.8b", file: "Hy-MT2-1.8B-Q4_K_M.gguf", repo: "tencent/Hy-MT2-1.8B-GGUF", gb: "1.2", ram: 1, what: "translation specialist (Tencent, 33+ languages, Apache-2.0), fast like plamo", mmproj: "" },
-    CatalogEntry { name: "hy-mt2-7b", file: "Hy-MT2-7B-Q4_K_M.gguf", repo: "tencent/Hy-MT2-7B-GGUF", gb: "4.6", ram: 5, what: "translation, 30+ languages, better than 1.8B (~12 tok/s)", mmproj: "" },
-    CatalogEntry { name: "hy-mt2-30b", file: "Hy-MT2-30B-A3B-Q4_K_M.gguf", repo: "tencent/Hy-MT2-30B-A3B-GGUF", gb: "18.2", ram: 19, what: "TIGHT: highest-quality Hy-MT2 translation, MoE (~15 tok/s)", mmproj: "" },
-    CatalogEntry { name: "plamo3-2b", file: "plamo-3-translate-2b-Q4_K_M.gguf", repo: "pfnet/plamo-3-translate-2b-GGUF", gb: "1.8", ram: 2, what: "Japanese-English and other translation, fast (~50 tok/s)", mmproj: "" },
-    CatalogEntry { name: "plamo3-8b", file: "plamo-3-translate-8b-Q4_K_M.gguf", repo: "pfnet/plamo-3-translate-8b-GGUF", gb: "5.3", ram: 6, what: "best-quality local Japanese translation (~10 tok/s)", mmproj: "" },
-    CatalogEntry { name: "swallow-8b", file: "Qwen3-Swallow-8B-RL-v0.2-Q4_K_M.gguf", repo: "mmnga-o/Qwen3-Swallow-8B-RL-v0.2-gguf", gb: "5.0", ram: 6, what: "Japanese explanations, dictionary-style use, Japanese-English (~10 tok/s)", mmproj: "" },
-    CatalogEntry { name: "swallow-30b", file: "Qwen3-Swallow-30B-A3B-RL-v0.2-Q3_K_M.gguf", repo: "mmnga-o/Qwen3-Swallow-30B-A3B-RL-v0.2-gguf", gb: "14.7", ram: 16, what: "TIGHT: stronger Japanese answers, MoE (~15 tok/s)", mmproj: "" },
-    CatalogEntry { name: "glm-ocr", file: "GLM-OCR-Q8_0.gguf", repo: "ggml-org/GLM-OCR-GGUF", gb: "1.0", ram: 1, what: "photos of math and tables to LaTeX and text (add with --vision)", mmproj: "mmproj-GLM-OCR-Q8_0.gguf" },
-    CatalogEntry { name: "qwen3-embed", file: "Qwen3-Embedding-0.6B-Q8_0.gguf", repo: "Qwen/Qwen3-Embedding-0.6B-GGUF", gb: "0.6", ram: 1, what: "file search by meaning: /v1/embeddings (not for chat)", mmproj: "" },
-    CatalogEntry { name: "qwen3-rerank", file: "Qwen3-Reranker-0.6B-q4_k_m.gguf", repo: "Mungert/Qwen3-Reranker-0.6B-GGUF", gb: "0.4", ram: 1, what: "re-sorts search results, best match first: /v1/rerank (not for chat)", mmproj: "" },
-    CatalogEntry { name: "shizhen-7b", file: "ShizhenGPT-7B-LLM.i1-Q4_K_M.gguf", repo: "mradermacher/ShizhenGPT-7B-LLM-i1-GGUF", gb: "4.7", ram: 5, what: "traditional Chinese medicine questions (~12 tok/s)", mmproj: "" },
-    CatalogEntry { name: "ayurparam", file: "AyurParam-Q4_K_M.gguf", repo: "arunmcops/AyurParam-GGUF", gb: "1.8", ram: 2, what: "Ayurveda questions and classical texts (community GGUF, ~45 tok/s)", mmproj: "" },
-    CatalogEntry { name: "muslim-6b", file: "Muslim-6B-PRO-Q4_K_M.gguf", repo: "NightPrince/Muslim-6B-PRO-GGUF", gb: "3.7", ram: 4, what: "Islamic assistant, Arabic and English (~15 tok/s)", mmproj: "" },
-    CatalogEntry { name: "bible-24b", file: "Christian-Bible-Expert-v2.0-24B.i1-Q4_K_M.gguf", repo: "mradermacher/Christian-Bible-Expert-v2.0-24B-i1-GGUF", gb: "14.3", ram: 15, what: "Bible study from one Christian viewpoint; dense 24B (~3 tok/s)", mmproj: "" },
-    CatalogEntry { name: "huihui-qwen3.5-9b", file: "Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf", repo: "mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF", gb: "5.6", ram: 6, what: "uncensored Qwen3.5-9B (refusals removed, ~8 tok/s)", mmproj: "Huihui-Qwen3.5-9B-abliterated.mmproj-f16.gguf" },
-    CatalogEntry { name: "huihui-gemma4-26b", file: "Huihui-gemma-4-26B-A4B-it-qat-q4_0-unquantized-abliterated-Q4_K.gguf", repo: "huihui-ai/Huihui-gemma-4-26B-A4B-it-qat-q4_0-unquantized-abliterated-GGUF", gb: "16.8", ram: 18, what: "uncensored Gemma 4 26B (refusals removed, ~12 tok/s)", mmproj: "mmproj-model-bf16.gguf" },
-    CatalogEntry { name: "huihui-qwen3.5-35b", file: "Huihui-Qwen3.5-35B-A3B-abliterated.i1-IQ3_XXS.gguf", repo: "mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-i1-GGUF", gb: "13.5", ram: 15, what: "TIGHT: uncensored Qwen3.5-35B, 3-bit (~18 tok/s)", mmproj: "" },
+    CatalogEntry {
+        name: "qwen3.5-0.8b",
+        file: "Qwen3.5-0.8B-Q4_K_M.gguf",
+        repo: "unsloth/Qwen3.5-0.8B-GGUF",
+        gb: "0.6",
+        ram: 1,
+        what: "fastest (100+ tok/s): simple chat and short translations only",
+        mmproj: "mmproj-F16.gguf",
+    },
+    CatalogEntry {
+        name: "qwen3.5-2b",
+        file: "Qwen3.5-2B-Q4_K_M.gguf",
+        repo: "unsloth/Qwen3.5-2B-GGUF",
+        gb: "1.3",
+        ram: 1,
+        what: "very fast (~70 tok/s): everyday chat, translation; with --vision: fast image reading",
+        mmproj: "mmproj-F16.gguf",
+    },
+    CatalogEntry {
+        name: "qwen3.5-4b",
+        file: "Qwen3.5-4B-Q4_K_M.gguf",
+        repo: "unsloth/Qwen3.5-4B-GGUF",
+        gb: "2.7",
+        ram: 1,
+        what: "fast (~40 tok/s): fits fully on a 4 GB GPU",
+        mmproj: "mmproj-F16.gguf",
+    },
+    CatalogEntry {
+        name: "qwen3.5-9b",
+        file: "Qwen_Qwen3.5-9B-Q4_K_M.gguf",
+        repo: "bartowski/Qwen_Qwen3.5-9B-GGUF",
+        gb: "6.2",
+        ram: 7,
+        what: "math and physics step by step, teaching, light coding (~8 tok/s)",
+        mmproj: "mmproj-Qwen_Qwen3.5-9B-f16.gguf",
+    },
+    CatalogEntry {
+        name: "qwen3.5-35b",
+        file: "Qwen3.5-35B-A3B-UD-Q3_K_XL.gguf",
+        repo: "unsloth/Qwen3.5-35B-A3B-GGUF",
+        gb: "16.6",
+        ram: 18,
+        what: "TIGHT: MoE, stronger Japanese and tool use (~18 tok/s)",
+        mmproj: "mmproj-F16.gguf",
+    },
+    CatalogEntry {
+        name: "qwen3.6-35b",
+        file: "Qwen3.6-35B-A3B-UD-IQ3_XXS.gguf",
+        repo: "unsloth/Qwen3.6-35B-A3B-GGUF",
+        gb: "13.2",
+        ram: 14,
+        what: "deep: 35B MoE, experts in RAM (~20 tok/s)",
+        mmproj: "mmproj-F16.gguf",
+    },
+    CatalogEntry {
+        name: "qwen3.6-35b-q4",
+        file: "Qwen3.6-35B-A3B-UD-IQ4_XS.gguf",
+        repo: "unsloth/Qwen3.6-35B-A3B-GGUF",
+        gb: "17.7",
+        ram: 19,
+        what: "TIGHT: deep, higher quality: needs more free RAM (~16 tok/s)",
+        mmproj: "mmproj-F16.gguf",
+    },
+    CatalogEntry {
+        name: "gemma4-e2b",
+        file: "gemma-4-E2B-it-Q4_K_M.gguf",
+        repo: "unsloth/gemma-4-E2B-it-GGUF",
+        gb: "3.1",
+        ram: 2,
+        what: "Google, fast (~30 tok/s), 140+ languages; with --vision: images",
+        mmproj: "mmproj-F16.gguf",
+    },
+    CatalogEntry {
+        name: "gemma4-e4b",
+        file: "google_gemma-4-E4B-it-Q4_K_M.gguf",
+        repo: "bartowski/google_gemma-4-E4B-it-GGUF",
+        gb: "5.4",
+        ram: 6,
+        what: "Google, small chat that reads images (~10 tok/s)",
+        mmproj: "mmproj-google_gemma-4-E4B-it-f16.gguf",
+    },
+    CatalogEntry {
+        name: "gemma4-26b",
+        file: "gemma-4-26B-A4B-it-UD-IQ4_XS.gguf",
+        repo: "unsloth/gemma-4-26B-A4B-it-GGUF",
+        gb: "13.6",
+        ram: 15,
+        what: "Google MoE (3.8B active): second opinion next to Qwen3.6, ~12-20 tok/s",
+        mmproj: "mmproj-F16.gguf",
+    },
+    CatalogEntry {
+        name: "gemma4-26b-qat",
+        file: "gemma-4-26B_q4_0-it.gguf",
+        repo: "google/gemma-4-26B-A4B-it-qat-q4_0-gguf",
+        gb: "14.4",
+        ram: 16,
+        what: "Google's own quantization-aware Q4_0 of Gemma 4 26B (~12 tok/s)",
+        mmproj: "gemma-4-26B-it-mmproj.gguf",
+    },
+    CatalogEntry {
+        name: "gpt-oss-20b",
+        file: "gpt-oss-20b-MXFP4.gguf",
+        repo: "ggml-org/gpt-oss-20b-GGUF",
+        gb: "12.1",
+        ram: 13,
+        what: "OpenAI MoE: reasoning, coding and tool use (~18 tok/s)",
+        mmproj: "",
+    },
+    CatalogEntry {
+        name: "qwen3-coder-30b",
+        file: "Qwen3-Coder-30B-A3B-Instruct-Q3_K_M.gguf",
+        repo: "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF",
+        gb: "14.7",
+        ram: 16,
+        what: "TIGHT: coding help and agent-style coding, MoE (~18 tok/s)",
+        mmproj: "",
+    },
+    CatalogEntry {
+        name: "devstral-24b",
+        file: "mistralai_Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf",
+        repo: "bartowski/mistralai_Devstral-Small-2-24B-Instruct-2512-GGUF",
+        gb: "14.3",
+        ram: 15,
+        what: "coding agent for real projects; dense 24B, slow (~3 tok/s)",
+        mmproj: "",
+    },
+    CatalogEntry {
+        name: "phi4-reasoning",
+        file: "microsoft_Phi-4-reasoning-plus-Q4_K_M.gguf",
+        repo: "bartowski/microsoft_Phi-4-reasoning-plus-GGUF",
+        gb: "9.1",
+        ram: 10,
+        what: "hard math and logic problems; dense 15B (~4 tok/s)",
+        mmproj: "",
+    },
+    CatalogEntry {
+        name: "hy-mt2-1.8b",
+        file: "Hy-MT2-1.8B-Q4_K_M.gguf",
+        repo: "tencent/Hy-MT2-1.8B-GGUF",
+        gb: "1.2",
+        ram: 1,
+        what: "translation specialist (Tencent, 33+ languages, Apache-2.0), fast like plamo",
+        mmproj: "",
+    },
+    CatalogEntry {
+        name: "hy-mt2-7b",
+        file: "Hy-MT2-7B-Q4_K_M.gguf",
+        repo: "tencent/Hy-MT2-7B-GGUF",
+        gb: "4.6",
+        ram: 5,
+        what: "translation, 30+ languages, better than 1.8B (~12 tok/s)",
+        mmproj: "",
+    },
+    CatalogEntry {
+        name: "hy-mt2-30b",
+        file: "Hy-MT2-30B-A3B-Q4_K_M.gguf",
+        repo: "tencent/Hy-MT2-30B-A3B-GGUF",
+        gb: "18.2",
+        ram: 19,
+        what: "TIGHT: highest-quality Hy-MT2 translation, MoE (~15 tok/s)",
+        mmproj: "",
+    },
+    CatalogEntry {
+        name: "plamo3-2b",
+        file: "plamo-3-translate-2b-Q4_K_M.gguf",
+        repo: "pfnet/plamo-3-translate-2b-GGUF",
+        gb: "1.8",
+        ram: 2,
+        what: "Japanese-English and other translation, fast (~50 tok/s)",
+        mmproj: "",
+    },
+    CatalogEntry {
+        name: "plamo3-8b",
+        file: "plamo-3-translate-8b-Q4_K_M.gguf",
+        repo: "pfnet/plamo-3-translate-8b-GGUF",
+        gb: "5.3",
+        ram: 6,
+        what: "best-quality local Japanese translation (~10 tok/s)",
+        mmproj: "",
+    },
+    CatalogEntry {
+        name: "swallow-8b",
+        file: "Qwen3-Swallow-8B-RL-v0.2-Q4_K_M.gguf",
+        repo: "mmnga-o/Qwen3-Swallow-8B-RL-v0.2-gguf",
+        gb: "5.0",
+        ram: 6,
+        what: "Japanese explanations, dictionary-style use, Japanese-English (~10 tok/s)",
+        mmproj: "",
+    },
+    CatalogEntry {
+        name: "swallow-30b",
+        file: "Qwen3-Swallow-30B-A3B-RL-v0.2-Q3_K_M.gguf",
+        repo: "mmnga-o/Qwen3-Swallow-30B-A3B-RL-v0.2-gguf",
+        gb: "14.7",
+        ram: 16,
+        what: "TIGHT: stronger Japanese answers, MoE (~15 tok/s)",
+        mmproj: "",
+    },
+    CatalogEntry {
+        name: "glm-ocr",
+        file: "GLM-OCR-Q8_0.gguf",
+        repo: "ggml-org/GLM-OCR-GGUF",
+        gb: "1.0",
+        ram: 1,
+        what: "photos of math and tables to LaTeX and text (add with --vision)",
+        mmproj: "mmproj-GLM-OCR-Q8_0.gguf",
+    },
+    CatalogEntry {
+        name: "qwen3-embed",
+        file: "Qwen3-Embedding-0.6B-Q8_0.gguf",
+        repo: "Qwen/Qwen3-Embedding-0.6B-GGUF",
+        gb: "0.6",
+        ram: 1,
+        what: "file search by meaning: /v1/embeddings (not for chat)",
+        mmproj: "",
+    },
+    CatalogEntry {
+        name: "qwen3-rerank",
+        file: "Qwen3-Reranker-0.6B-q4_k_m.gguf",
+        repo: "Mungert/Qwen3-Reranker-0.6B-GGUF",
+        gb: "0.4",
+        ram: 1,
+        what: "re-sorts search results, best match first: /v1/rerank (not for chat)",
+        mmproj: "",
+    },
+    CatalogEntry {
+        name: "shizhen-7b",
+        file: "ShizhenGPT-7B-LLM.i1-Q4_K_M.gguf",
+        repo: "mradermacher/ShizhenGPT-7B-LLM-i1-GGUF",
+        gb: "4.7",
+        ram: 5,
+        what: "traditional Chinese medicine questions (~12 tok/s)",
+        mmproj: "",
+    },
+    CatalogEntry {
+        name: "ayurparam",
+        file: "AyurParam-Q4_K_M.gguf",
+        repo: "arunmcops/AyurParam-GGUF",
+        gb: "1.8",
+        ram: 2,
+        what: "Ayurveda questions and classical texts (community GGUF, ~45 tok/s)",
+        mmproj: "",
+    },
+    CatalogEntry {
+        name: "muslim-6b",
+        file: "Muslim-6B-PRO-Q4_K_M.gguf",
+        repo: "NightPrince/Muslim-6B-PRO-GGUF",
+        gb: "3.7",
+        ram: 4,
+        what: "Islamic assistant, Arabic and English (~15 tok/s)",
+        mmproj: "",
+    },
+    CatalogEntry {
+        name: "bible-24b",
+        file: "Christian-Bible-Expert-v2.0-24B.i1-Q4_K_M.gguf",
+        repo: "mradermacher/Christian-Bible-Expert-v2.0-24B-i1-GGUF",
+        gb: "14.3",
+        ram: 15,
+        what: "Bible study from one Christian viewpoint; dense 24B (~3 tok/s)",
+        mmproj: "",
+    },
+    CatalogEntry {
+        name: "huihui-qwen3.5-9b",
+        file: "Huihui-Qwen3.5-9B-abliterated.Q4_K_M.gguf",
+        repo: "mradermacher/Huihui-Qwen3.5-9B-abliterated-GGUF",
+        gb: "5.6",
+        ram: 6,
+        what: "uncensored Qwen3.5-9B (refusals removed, ~8 tok/s)",
+        mmproj: "Huihui-Qwen3.5-9B-abliterated.mmproj-f16.gguf",
+    },
+    CatalogEntry {
+        name: "huihui-gemma4-26b",
+        file: "Huihui-gemma-4-26B-A4B-it-qat-q4_0-unquantized-abliterated-Q4_K.gguf",
+        repo: "huihui-ai/Huihui-gemma-4-26B-A4B-it-qat-q4_0-unquantized-abliterated-GGUF",
+        gb: "16.8",
+        ram: 18,
+        what: "uncensored Gemma 4 26B (refusals removed, ~12 tok/s)",
+        mmproj: "mmproj-model-bf16.gguf",
+    },
+    CatalogEntry {
+        name: "huihui-qwen3.5-35b",
+        file: "Huihui-Qwen3.5-35B-A3B-abliterated.i1-IQ3_XXS.gguf",
+        repo: "mradermacher/Huihui-Qwen3.5-35B-A3B-abliterated-i1-GGUF",
+        gb: "13.5",
+        ram: 15,
+        what: "TIGHT: uncensored Qwen3.5-35B, 3-bit (~18 tok/s)",
+        mmproj: "",
+    },
 ];
 
 #[derive(Debug, Clone)]
@@ -107,9 +363,18 @@ impl AppConfig {
         let nokey_flag = llm_home.join("no-key");
         let bin_dir = llm_home.join("bin");
         let lcpp_dir = llm_home.join("llama.cpp");
-        let ttl = std::env::var("LLM_TTL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "900".into());
-        let capture_mb = std::env::var("LLM_CAPTURE_MB").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "64".into());
-        let log_level = std::env::var("LLM_LOGLEVEL").ok().filter(|s| !s.is_empty()).unwrap_or_else(|| "warn".into());
+        let ttl = std::env::var("LLM_TTL")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "900".into());
+        let capture_mb = std::env::var("LLM_CAPTURE_MB")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "64".into());
+        let log_level = std::env::var("LLM_LOGLEVEL")
+            .ok()
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "warn".into());
         let unload_nvidia_drm = std::env::var("LLM_UNLOAD_NVIDIA_DRM").as_deref() == Ok("1");
 
         Ok(Self {
@@ -131,7 +396,10 @@ impl AppConfig {
     }
 
     pub fn key_off(&self) -> bool {
-        std::env::var("LLM_NO_KEY").map(|v| !v.is_empty()).unwrap_or(false) || self.nokey_flag.exists()
+        std::env::var("LLM_NO_KEY")
+            .map(|v| !v.is_empty())
+            .unwrap_or(false)
+            || self.nokey_flag.exists()
     }
 
     pub fn api_key(&self) -> Option<String> {
@@ -140,7 +408,11 @@ impl AppConfig {
         }
         let text = fs::read_to_string(&self.key_file).ok()?;
         let trimmed = text.trim().to_string();
-        if trimmed.is_empty() { None } else { Some(trimmed) }
+        if trimmed.is_empty() {
+            None
+        } else {
+            Some(trimmed)
+        }
     }
 
     pub fn active_config_path(&self) -> PathBuf {
@@ -228,8 +500,7 @@ impl AppConfig {
         let is_local_file = !target.starts_with("http://")
             && !target.starts_with("https://")
             && Path::new(target).exists();
-        let is_flatpak =
-            Path::new(&prog).file_name().and_then(|s| s.to_str()) == Some("flatpak");
+        let is_flatpak = Path::new(&prog).file_name().and_then(|s| s.to_str()) == Some("flatpak");
         if is_flatpak && is_local_file {
             if !args.iter().any(|a| a == "--file-forwarding") {
                 if let Some(run_idx) = args.iter().position(|a| a == "run") {
@@ -309,7 +580,11 @@ impl AppConfig {
                 let id = parts.next()?.trim();
                 let file = parts.next()?.trim();
                 let vis = parts.next().unwrap_or("").trim() == "vision";
-                if id.is_empty() { None } else { Some((id.to_string(), file.to_string(), vis)) }
+                if id.is_empty() {
+                    None
+                } else {
+                    Some((id.to_string(), file.to_string(), vis))
+                }
             })
             .collect()
     }
@@ -404,7 +679,9 @@ pub fn write_config(cfg: &AppConfig) -> Result<String> {
         let want = stem_quant(f).to_lowercase();
         let mut cands: Vec<&(PathBuf, String)> = mmprojs
             .iter()
-            .filter(|(dd, ff)| dd == d && ff.len() >= 7 && stem_quant(&ff[7..]).to_lowercase() == want)
+            .filter(|(dd, ff)| {
+                dd == d && ff.len() >= 7 && stem_quant(&ff[7..]).to_lowercase() == want
+            })
             .collect();
         if cands.is_empty() && d != cfg.models_dir.as_path() {
             let mains_here = mains.iter().filter(|(dd, _)| dd == d).count();
@@ -462,7 +739,9 @@ pub fn write_config(cfg: &AppConfig) -> Result<String> {
 
     for (d, f) in &mains {
         let base_no_ext = &f[..f.len() - 5];
-        let mut mid = id_re.replace_all(&base_no_ext.to_lowercase(), "-").to_string();
+        let mut mid = id_re
+            .replace_all(&base_no_ext.to_lowercase(), "-")
+            .to_string();
         while used.contains(&mid) {
             mid.push_str("-2");
         }
@@ -489,7 +768,10 @@ pub fn write_config(cfg: &AppConfig) -> Result<String> {
             cmd.push("--temp 1.0 --top-p 0.95 --top-k 64".into());
         }
         if low.contains("glm-ocr") {
-            cmd.push("--temp 0 --top-k 1 --dry-multiplier 0.8 --dry-allowed-length 4 --n-predict 4096".into());
+            cmd.push(
+                "--temp 0 --top-k 1 --dry-multiplier 0.8 --dry-allowed-length 4 --n-predict 4096"
+                    .into(),
+            );
         }
         if low.starts_with("hy-mt") {
             cmd.push("--temp 0.7 --top-p 0.6 --top-k 20 --repeat-penalty 1.05".into());
@@ -513,7 +795,10 @@ pub fn write_config(cfg: &AppConfig) -> Result<String> {
             if small {
                 cmd.push(format!("--mmproj {}", mm_path.display()));
             } else {
-                cmd.push(format!("--mmproj {} --no-mmproj-offload", mm_path.display()));
+                cmd.push(format!(
+                    "--mmproj {} --no-mmproj-offload",
+                    mm_path.display()
+                ));
             }
         }
         if let Some(tpl_path) = pick_template(d, f) {
@@ -551,7 +836,11 @@ pub fn write_config(cfg: &AppConfig) -> Result<String> {
     let body = if entries.is_empty() {
         "  {}".to_string()
     } else {
-        entries.iter().map(|(_, _, _, y)| y.as_str()).collect::<Vec<_>>().join("\n\n")
+        entries
+            .iter()
+            .map(|(_, _, _, y)| y.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n")
     };
 
     let yaml = format!(
@@ -590,7 +879,10 @@ models:
 
     let mut mtxt = String::new();
     for (mid, f, vis, _) in &entries {
-        mtxt.push_str(&format!("{mid}\t{f}\t{}\n", if *vis { "vision" } else { "" }));
+        mtxt.push_str(&format!(
+            "{mid}\t{f}\t{}\n",
+            if *vis { "vision" } else { "" }
+        ));
     }
     fs::write(cfg.models_txt_path(), mtxt)?;
 
@@ -616,7 +908,15 @@ models:
         .unwrap_or_default();
 
     if !chat_ids.contains(&cur.as_str()) {
-        let prefs = [r"qwen3\.6-35b", r"qwen3\.5-4b", r"qwen3\.5-9b", r"qwen3\.5", r"qwen3", r"gemma-?3", r"."];
+        let prefs = [
+            r"qwen3\.6-35b",
+            r"qwen3\.5-4b",
+            r"qwen3\.5-9b",
+            r"qwen3\.5",
+            r"qwen3",
+            r"gemma-?3",
+            r".",
+        ];
         cur = String::new();
         'outer: for p in prefs {
             let re = Regex::new(p).unwrap();
@@ -752,7 +1052,9 @@ pub fn cmd_ctx(cfg: &AppConfig, model: Option<&str>, size: Option<&str>) -> Resu
                 .unwrap_or_else(|| "16384 (default)".into());
             println!("{mid:<45} {sz}");
         }
-        println!("Change: llm ctx MODEL SIZE   (e.g. 32768)   ·   back to default: llm ctx MODEL default");
+        println!(
+            "Change: llm ctx MODEL SIZE   (e.g. 32768)   ·   back to default: llm ctx MODEL default"
+        );
         return Ok(());
     };
 
@@ -766,8 +1068,12 @@ pub fn cmd_ctx(cfg: &AppConfig, model: Option<&str>, size: Option<&str>) -> Resu
     };
 
     let applied = set_ctx(cfg, id, parsed_size)?;
-    say(&format!("{id}: context {applied} tokens. Restart 'llm start' to apply."));
-    println!("    More context uses more memory: if the model then gets slower or fails to load, lower it again.");
+    say(&format!(
+        "{id}: context {applied} tokens. Restart 'llm start' to apply."
+    ));
+    println!(
+        "    More context uses more memory: if the model then gets slower or fails to load, lower it again."
+    );
     println!("    After restarting, 'llm monitor' shows the memory it uses and how much is left.");
     Ok(())
 }
@@ -800,7 +1106,10 @@ pub struct InstalledModelRow {
     pub catalog_mmproj: Option<&'static str>,
 }
 
-pub fn list_installed_models_detailed(cfg: &AppConfig, rescan: bool) -> Result<Vec<InstalledModelRow>> {
+pub fn list_installed_models_detailed(
+    cfg: &AppConfig,
+    rescan: bool,
+) -> Result<Vec<InstalledModelRow>> {
     if rescan {
         write_config(cfg)?;
     }
@@ -857,9 +1166,13 @@ pub fn cmd_models(cfg: &AppConfig) -> Result<()> {
         println!("{id:<45} {f}{vflag}{extra}{dflag}");
     }
     println!();
-    println!("(vision) = reads images. Models from elsewhere: put the mmproj file in the same folder as the model.");
+    println!(
+        "(vision) = reads images. Models from elsewhere: put the mmproj file in the same folder as the model."
+    );
     for name in missing {
-        println!("To let {name} read images: llm add {name} --vision   (downloads only the image part)");
+        println!(
+            "To let {name} read images: llm add {name} --vision   (downloads only the image part)"
+        );
     }
     Ok(())
 }
@@ -871,7 +1184,10 @@ mod tests {
     #[test]
     fn test_stem_quant() {
         assert_eq!(stem_quant("Qwen3.5-4B-Q4_K_M.gguf"), "Qwen3.5-4B");
-        assert_eq!(stem_quant("Qwen3.5-35B-A3B-UD-IQ3_XXS.gguf"), "Qwen3.5-35B-A3B");
+        assert_eq!(
+            stem_quant("Qwen3.5-35B-A3B-UD-IQ3_XXS.gguf"),
+            "Qwen3.5-35B-A3B"
+        );
         assert_eq!(stem_quant("mmproj-F16.gguf"), "mmproj");
     }
 

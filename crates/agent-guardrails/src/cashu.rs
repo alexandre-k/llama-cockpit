@@ -44,13 +44,21 @@ pub async fn run_cashu_command(
 
     let out = tokio::time::timeout(CASHU_TIMEOUT, child.output())
         .await
-        .map_err(|_| format!("Cashu wallet command timed out after {} s", CASHU_TIMEOUT.as_secs()))?
+        .map_err(|_| {
+            format!(
+                "Cashu wallet command timed out after {} s",
+                CASHU_TIMEOUT.as_secs()
+            )
+        })?
         .map_err(|e| format!("Can't run '{}' (LLM_CASHU_COMMAND): {e}", words[0]))?;
 
     if !out.status.success() {
         let stderr = String::from_utf8_lossy(&out.stderr);
         let msg: String = stderr.trim().chars().take(160).collect();
-        return Err(format!("Cashu wallet command failed ({}): {msg}", out.status));
+        return Err(format!(
+            "Cashu wallet command failed ({}): {msg}",
+            out.status
+        ));
     }
 
     let stdout = String::from_utf8_lossy(&out.stdout);

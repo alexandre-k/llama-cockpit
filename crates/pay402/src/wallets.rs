@@ -154,7 +154,9 @@ impl LightningWallet for PhoenixdLightningWallet {
             let preimage = json
                 .get("paymentPreimage")
                 .and_then(Value::as_str)
-                .ok_or_else(|| ClientError::Wallet("phoenixd response missing paymentPreimage".into()))?;
+                .ok_or_else(|| {
+                    ClientError::Wallet("phoenixd response missing paymentPreimage".into())
+                })?;
             validate_preimage_hex(preimage)
         })
     }

@@ -2,6 +2,10 @@
 members = [".", "crates/mercari-mcp", "crates/pay402", "crates/agent-guardrails", "crates/hf-oauth", "crates/agent-identity", "crates/agent-chat-core"]
 resolver = "2"
 
+[workspace.package]
+license = "Apache-2.0"
+repository = "https://github.com/alexandre-k/llama-cockpit"
+
 [package]
 name = "llama-cockpit"
 version = "0.1.0"
@@ -22,7 +26,7 @@ default = ["tui"]
 tui = ["dep:ratatui", "dep:crossterm", "pay402/tui"]
 
 [dependencies]
-agent-chat-core = { path = "crates/agent-chat-core" }
+agent-chat-core = { path = "crates/agent-chat-core", version = "0.1.0" }
 agent-guardrails = { path = "crates/agent-guardrails" }
 agent-identity = { path = "crates/agent-identity" }
 anyhow = "1.0"

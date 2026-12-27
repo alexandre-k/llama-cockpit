@@ -1,4 +1,4 @@
-use crate::api::{fmt_num, ApiClient};
+use crate::api::{ApiClient, fmt_num};
 use crate::explain::format_failure;
 use crate::show;
 use anyhow::Result;
@@ -34,8 +34,21 @@ fn who(ip: &str, headers: Option<&Value>) -> String {
         .unwrap_or("");
     let me = ip.is_empty() || ip == "127.0.0.1" || ip == "::1" || ip == "localhost";
     let name = if me { "this PC" } else { ip };
-    let app: String = ua.split('/').next().unwrap_or("").split(' ').next().unwrap_or("").chars().take(24).collect();
-    if app.is_empty() { name.to_string() } else { format!("{name} ({app})") }
+    let app: String = ua
+        .split('/')
+        .next()
+        .unwrap_or("")
+        .split(' ')
+        .next()
+        .unwrap_or("")
+        .chars()
+        .take(24)
+        .collect();
+    if app.is_empty() {
+        name.to_string()
+    } else {
+        format!("{name} ({app})")
+    }
 }
 
 fn is_quiet(path: &str) -> bool {
@@ -43,7 +56,9 @@ fn is_quiet(path: &str) -> bool {
 }
 
 async fn activity_entry(api: &ApiClient, id: u64) -> Option<Value> {
-    let val = api.get_json("/api/metrics/activity?limit=50", Duration::from_secs(5)).await?;
+    let val = api
+        .get_json("/api/metrics/activity?limit=50", Duration::from_secs(5))
+        .await?;
     val.get("data")?
         .as_array()?
         .iter()
@@ -61,33 +76,71 @@ async fn print_finished(api: &ApiClient, r: &Value, tty: bool) {
     if is_quiet(path) {
         return;
     }
-    let status = r.get("resp_status_code").and_then(|v| v.as_u64()).unwrap_or(200) as u16;
+    let status = r
+        .get("resp_status_code")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(200) as u16;
     let err_msg = r.get("error_msg").and_then(|v| v.as_str()).unwrap_or("");
-    let src_ip = r.get("src").and_then(|v| v.as_str()).unwrap_or("").replace("ip:", "");
+    let src_ip = r
+        .get("src")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .replace("ip:", "");
     let src = who(&src_ip, None);
     let model = r.get("model").and_then(|v| v.as_str());
     if status >= 400 || !err_msg.is_empty() {
         eprintln!(
             "{rd}✗{o} {d}{}{o} {}",
             now_hms(),
-            format_failure(&api.cfg, err_msg, Some(status), model, Some(&src), Some(path), "   ")
+            format_failure(
+                &api.cfg,
+                err_msg,
+                Some(status),
+                model,
+                Some(&src),
+                Some(path),
+                "   "
+            )
         );
         return;
     }
     let t = r.get("tokens").unwrap_or(&Value::Null);
     let inp = t.get("input_tokens").and_then(|v| v.as_i64()).unwrap_or(-1);
     let cache = t.get("cache_tokens").and_then(|v| v.as_i64()).unwrap_or(-1);
-    let outp = t.get("output_tokens").and_then(|v| v.as_i64()).unwrap_or(-1);
-    let think = t.get("reasoning_tokens").and_then(|v| v.as_i64()).unwrap_or(-1);
-    let tps = t.get("tokens_per_second").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let outp = t
+        .get("output_tokens")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(-1);
+    let think = t
+        .get("reasoning_tokens")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(-1);
+    let tps = t
+        .get("tokens_per_second")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
     let secs = r.get("duration_ms").and_then(|v| v.as_f64()).unwrap_or(0.0) / 1000.0;
     let id = r.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
 
-    let mut read_s = format!("read {}", if inp >= 0 { fmt_num(inp as u64) } else { "?".into() });
+    let mut read_s = format!(
+        "read {}",
+        if inp >= 0 {
+            fmt_num(inp as u64)
+        } else {
+            "?".into()
+        }
+    );
     if cache > 0 {
         read_s.push_str(&format!(" ({} cached)", fmt_num(cache as u64)));
     }
-    let mut write_s = format!("wrote {}", if outp >= 0 { fmt_num(outp as u64) } else { "?".into() });
+    let mut write_s = format!(
+        "wrote {}",
+        if outp >= 0 {
+            fmt_num(outp as u64)
+        } else {
+            "?".into()
+        }
+    );
     if think > 0 {
         write_s.push_str(&format!(" ({} thinking)", fmt_num(think as u64)));
     }
@@ -112,7 +165,10 @@ async fn print_finished(api: &ApiClient, r: &Value, tty: bool) {
             eprintln!("   {d}thought: {}{o}", show::one_line(&c.reasoning, 92));
         }
         if !c.answer.is_empty() {
-            eprintln!("   {d}A: {}   (all: llm show {id}){o}", show::one_line(&c.answer, 100));
+            eprintln!(
+                "   {d}A: {}   (all: llm show {id}){o}",
+                show::one_line(&c.answer, 100)
+            );
         }
     }
 }
@@ -183,20 +239,34 @@ pub async fn run_watch_until(api: ApiClient, mut stop_rx: oneshot::Receiver<()>)
                 if !line.starts_with("data:") {
                     continue;
                 }
-                let Ok(env) = serde_json::from_str::<Value>(line[5..].trim()) else { continue };
+                let Ok(env) = serde_json::from_str::<Value>(line[5..].trim()) else {
+                    continue;
+                };
                 let data_str = env.get("data").and_then(|v| v.as_str()).unwrap_or("null");
-                let Ok(data) = serde_json::from_str::<Value>(data_str) else { continue };
+                let Ok(data) = serde_json::from_str::<Value>(data_str) else {
+                    continue;
+                };
                 match env.get("type").and_then(|v| v.as_str()).unwrap_or("") {
                     "modelStatus" => {
                         if let Some(arr) = data.as_array() {
                             for m in arr {
-                                let mid = m.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                                let st = m.get("state").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                let mid = m
+                                    .get("id")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                                let st = m
+                                    .get("state")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string();
                                 if let Some(prev) = last_state.get(&mid) {
                                     if prev != &st {
                                         let icon = match st.as_str() {
                                             "starting" => "⏳ loading",
-                                            "ready" => "● ready (in memory, GPU idle until a request)",
+                                            "ready" => {
+                                                "● ready (in memory, GPU idle until a request)"
+                                            }
                                             "stopping" => "◌ unloading",
                                             "stopped" => "○ unloaded (GPU memory freed)",
                                             other => other,
@@ -209,17 +279,23 @@ pub async fn run_watch_until(api: ApiClient, mut stop_rx: oneshot::Receiver<()>)
                         }
                     }
                     "inflight" => {
-                        let reqs: Vec<Value> = if let Some(arr) = data.get("requests").and_then(|v| v.as_array()) {
-                            arr.clone()
-                        } else if let Some(q) = data.get("request").filter(|v| !v.is_null()) {
-                            vec![q.clone()]
-                        } else {
-                            Vec::new()
-                        };
+                        let reqs: Vec<Value> =
+                            if let Some(arr) = data.get("requests").and_then(|v| v.as_array()) {
+                                arr.clone()
+                            } else if let Some(q) = data.get("request").filter(|v| !v.is_null()) {
+                                vec![q.clone()]
+                            } else {
+                                Vec::new()
+                            };
                         for q in reqs {
-                            let qid = q.get("id").and_then(|v| {
-                                v.as_str().map(|s| s.to_string()).or_else(|| v.as_u64().map(|n| n.to_string()))
-                            }).unwrap_or_default();
+                            let qid = q
+                                .get("id")
+                                .and_then(|v| {
+                                    v.as_str()
+                                        .map(|s| s.to_string())
+                                        .or_else(|| v.as_u64().map(|n| n.to_string()))
+                                })
+                                .unwrap_or_default();
                             let path = q.get("req_path").and_then(|v| v.as_str()).unwrap_or("");
                             if is_quiet(path) {
                                 continue;
@@ -236,7 +312,8 @@ pub async fn run_watch_until(api: ApiClient, mut stop_rx: oneshot::Receiver<()>)
                                     who(ip, hdrs)
                                 );
                             }
-                            let el = q.get("elapsed_ms").and_then(|v| v.as_f64()).unwrap_or(0.0) / 1000.0;
+                            let el = q.get("elapsed_ms").and_then(|v| v.as_f64()).unwrap_or(0.0)
+                                / 1000.0;
                             let step = (el / 60.0) as u64;
                             if step >= 1 && long_note.get(&qid).copied().unwrap_or(0) < step {
                                 long_note.insert(qid.clone(), step);
@@ -250,9 +327,14 @@ pub async fn run_watch_until(api: ApiClient, mut stop_rx: oneshot::Receiver<()>)
                             }
                         }
                         if data.get("operation").and_then(|v| v.as_str()) == Some("remove") {
-                            let rid = data.get("id").and_then(|v| {
-                                v.as_str().map(|s| s.to_string()).or_else(|| v.as_u64().map(|n| n.to_string()))
-                            }).unwrap_or_default();
+                            let rid = data
+                                .get("id")
+                                .and_then(|v| {
+                                    v.as_str()
+                                        .map(|s| s.to_string())
+                                        .or_else(|| v.as_u64().map(|n| n.to_string()))
+                                })
+                                .unwrap_or_default();
                             seen.remove(&rid);
                             long_note.remove(&rid);
                         }
@@ -285,7 +367,10 @@ pub async fn cmd_watch(api: &ApiClient) -> Result<()> {
 }
 
 pub fn is_failed(r: &Value) -> bool {
-    let st = r.get("resp_status_code").and_then(|v| v.as_u64()).unwrap_or(200);
+    let st = r
+        .get("resp_status_code")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(200);
     let msg = r.get("error_msg").and_then(|v| v.as_str()).unwrap_or("");
     st >= 400 || !msg.is_empty()
 }
@@ -327,7 +412,9 @@ pub fn build_error_entry(api: &ApiClient, r: &Value) -> ErrorEntry {
     let explanation = crate::explain::explain_failure(
         &api.cfg,
         r.get("error_msg").and_then(|v| v.as_str()).unwrap_or(""),
-        r.get("resp_status_code").and_then(|v| v.as_u64()).map(|n| n as u16),
+        r.get("resp_status_code")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as u16),
         r.get("model").and_then(|v| v.as_str()),
         r.get("src").and_then(|v| v.as_str()),
         r.get("req_path").and_then(|v| v.as_str()),
@@ -336,13 +423,16 @@ pub fn build_error_entry(api: &ApiClient, r: &Value) -> ErrorEntry {
 }
 
 pub async fn fetch_errors(api: &ApiClient, last: usize) -> Result<Vec<ErrorEntry>, String> {
-    let rows = show::activity(api, 500)
-        .await
-        .map_err(|e| format!("Cannot read llama-swap's request log ({e}). Is it running? (llm start)"))?;
+    let rows = show::activity(api, 500).await.map_err(|e| {
+        format!("Cannot read llama-swap's request log ({e}). Is it running? (llm start)")
+    })?;
     let mut failed: Vec<Value> = rows.into_iter().filter(is_failed).collect();
     failed.sort_by_key(|r| r.get("id").and_then(|v| v.as_u64()).unwrap_or(0));
     let start = failed.len().saturating_sub(last);
-    Ok(failed[start..].iter().map(|r| build_error_entry(api, r)).collect())
+    Ok(failed[start..]
+        .iter()
+        .map(|r| build_error_entry(api, r))
+        .collect())
 }
 
 async fn build_finished_entry(api: &ApiClient, r: &Value) -> Option<WatchEntry> {
@@ -351,9 +441,16 @@ async fn build_finished_entry(api: &ApiClient, r: &Value) -> Option<WatchEntry> 
         return None;
     }
     let id = r.get("id").and_then(|v| v.as_u64()).unwrap_or(0);
-    let status = r.get("resp_status_code").and_then(|v| v.as_u64()).unwrap_or(200) as u16;
+    let status = r
+        .get("resp_status_code")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(200) as u16;
     let err_msg = r.get("error_msg").and_then(|v| v.as_str()).unwrap_or("");
-    let src_ip = r.get("src").and_then(|v| v.as_str()).unwrap_or("").replace("ip:", "");
+    let src_ip = r
+        .get("src")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .replace("ip:", "");
     let src = who(&src_ip, None);
     let model = r.get("model").and_then(|v| v.as_str());
     let time = now_hms();
@@ -383,16 +480,39 @@ async fn build_finished_entry(api: &ApiClient, r: &Value) -> Option<WatchEntry> 
     let t = r.get("tokens").unwrap_or(&Value::Null);
     let inp = t.get("input_tokens").and_then(|v| v.as_i64()).unwrap_or(-1);
     let cache = t.get("cache_tokens").and_then(|v| v.as_i64()).unwrap_or(-1);
-    let outp = t.get("output_tokens").and_then(|v| v.as_i64()).unwrap_or(-1);
-    let think = t.get("reasoning_tokens").and_then(|v| v.as_i64()).unwrap_or(-1);
-    let tps = t.get("tokens_per_second").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let outp = t
+        .get("output_tokens")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(-1);
+    let think = t
+        .get("reasoning_tokens")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(-1);
+    let tps = t
+        .get("tokens_per_second")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
     let secs = r.get("duration_ms").and_then(|v| v.as_f64()).unwrap_or(0.0) / 1000.0;
 
-    let mut read_s = format!("read {}", if inp >= 0 { fmt_num(inp as u64) } else { "?".into() });
+    let mut read_s = format!(
+        "read {}",
+        if inp >= 0 {
+            fmt_num(inp as u64)
+        } else {
+            "?".into()
+        }
+    );
     if cache > 0 {
         read_s.push_str(&format!(" ({} cached)", fmt_num(cache as u64)));
     }
-    let mut write_s = format!("wrote {}", if outp >= 0 { fmt_num(outp as u64) } else { "?".into() });
+    let mut write_s = format!(
+        "wrote {}",
+        if outp >= 0 {
+            fmt_num(outp as u64)
+        } else {
+            "?".into()
+        }
+    );
     if think > 0 {
         write_s.push_str(&format!(" ({} thinking)", fmt_num(think as u64)));
     }
@@ -467,7 +587,8 @@ pub async fn stream_watch_events(
             let _ = tx.send(WatchEntry {
                 time: now_hms(),
                 kind: WatchEntryKind::Info,
-                summary: "(the live request log needs a newer llama-swap: llm start --update)".into(),
+                summary: "(the live request log needs a newer llama-swap: llm start --update)"
+                    .into(),
                 detail_lines: Vec::new(),
                 request_id: None,
             });
@@ -498,20 +619,34 @@ pub async fn stream_watch_events(
                 if !line.starts_with("data:") {
                     continue;
                 }
-                let Ok(env) = serde_json::from_str::<Value>(line[5..].trim()) else { continue };
+                let Ok(env) = serde_json::from_str::<Value>(line[5..].trim()) else {
+                    continue;
+                };
                 let data_str = env.get("data").and_then(|v| v.as_str()).unwrap_or("null");
-                let Ok(data) = serde_json::from_str::<Value>(data_str) else { continue };
+                let Ok(data) = serde_json::from_str::<Value>(data_str) else {
+                    continue;
+                };
                 match env.get("type").and_then(|v| v.as_str()).unwrap_or("") {
                     "modelStatus" => {
                         if let Some(arr) = data.as_array() {
                             for m in arr {
-                                let mid = m.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                                let st = m.get("state").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                                let mid = m
+                                    .get("id")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string();
+                                let st = m
+                                    .get("state")
+                                    .and_then(|v| v.as_str())
+                                    .unwrap_or("")
+                                    .to_string();
                                 if let Some(prev) = last_state.get(&mid) {
                                     if prev != &st {
                                         let icon = match st.as_str() {
                                             "starting" => "⏳ loading",
-                                            "ready" => "● ready (in memory, GPU idle until a request)",
+                                            "ready" => {
+                                                "● ready (in memory, GPU idle until a request)"
+                                            }
                                             "stopping" => "◌ unloading",
                                             "stopped" => "○ unloaded (GPU memory freed)",
                                             other => other,
@@ -530,17 +665,23 @@ pub async fn stream_watch_events(
                         }
                     }
                     "inflight" => {
-                        let reqs: Vec<Value> = if let Some(arr) = data.get("requests").and_then(|v| v.as_array()) {
-                            arr.clone()
-                        } else if let Some(q) = data.get("request").filter(|v| !v.is_null()) {
-                            vec![q.clone()]
-                        } else {
-                            Vec::new()
-                        };
+                        let reqs: Vec<Value> =
+                            if let Some(arr) = data.get("requests").and_then(|v| v.as_array()) {
+                                arr.clone()
+                            } else if let Some(q) = data.get("request").filter(|v| !v.is_null()) {
+                                vec![q.clone()]
+                            } else {
+                                Vec::new()
+                            };
                         for q in reqs {
-                            let qid = q.get("id").and_then(|v| {
-                                v.as_str().map(|s| s.to_string()).or_else(|| v.as_u64().map(|n| n.to_string()))
-                            }).unwrap_or_default();
+                            let qid = q
+                                .get("id")
+                                .and_then(|v| {
+                                    v.as_str()
+                                        .map(|s| s.to_string())
+                                        .or_else(|| v.as_u64().map(|n| n.to_string()))
+                                })
+                                .unwrap_or_default();
                             let path = q.get("req_path").and_then(|v| v.as_str()).unwrap_or("");
                             if is_quiet(path) {
                                 continue;
@@ -559,7 +700,8 @@ pub async fn stream_watch_events(
                                     request_id: None,
                                 });
                             }
-                            let el = q.get("elapsed_ms").and_then(|v| v.as_f64()).unwrap_or(0.0) / 1000.0;
+                            let el = q.get("elapsed_ms").and_then(|v| v.as_f64()).unwrap_or(0.0)
+                                / 1000.0;
                             let step = (el / 60.0) as u64;
                             if step >= 1 && long_note.get(&qid).copied().unwrap_or(0) < step {
                                 long_note.insert(qid.clone(), step);
@@ -578,9 +720,14 @@ pub async fn stream_watch_events(
                             }
                         }
                         if data.get("operation").and_then(|v| v.as_str()) == Some("remove") {
-                            let rid = data.get("id").and_then(|v| {
-                                v.as_str().map(|s| s.to_string()).or_else(|| v.as_u64().map(|n| n.to_string()))
-                            }).unwrap_or_default();
+                            let rid = data
+                                .get("id")
+                                .and_then(|v| {
+                                    v.as_str()
+                                        .map(|s| s.to_string())
+                                        .or_else(|| v.as_u64().map(|n| n.to_string()))
+                                })
+                                .unwrap_or_default();
                             seen.remove(&rid);
                             long_note.remove(&rid);
                         }
@@ -607,12 +754,25 @@ pub async fn stream_watch_events(
 }
 
 fn show_err(api: &ApiClient, r: &Value, tty: bool) -> String {
-    let (rd, d, o) = if tty { ("\x1b[1;31m", "\x1b[2m", "\x1b[0m") } else { ("", "", "") };
-    let t: String = r.get("timestamp").and_then(|v| v.as_str()).unwrap_or("").chars().skip(11).take(8).collect();
+    let (rd, d, o) = if tty {
+        ("\x1b[1;31m", "\x1b[2m", "\x1b[0m")
+    } else {
+        ("", "", "")
+    };
+    let t: String = r
+        .get("timestamp")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .chars()
+        .skip(11)
+        .take(8)
+        .collect();
     let msg = format_failure(
         &api.cfg,
         r.get("error_msg").and_then(|v| v.as_str()).unwrap_or(""),
-        r.get("resp_status_code").and_then(|v| v.as_u64()).map(|n| n as u16),
+        r.get("resp_status_code")
+            .and_then(|v| v.as_u64())
+            .map(|n| n as u16),
         r.get("model").and_then(|v| v.as_str()),
         r.get("src").and_then(|v| v.as_str()),
         r.get("req_path").and_then(|v| v.as_str()),
@@ -624,9 +784,11 @@ fn show_err(api: &ApiClient, r: &Value, tty: bool) -> String {
 pub async fn cmd_errors(api: &ApiClient, last: usize, watch_mode: bool) -> Result<()> {
     let tty = std::io::stderr().is_terminal();
     if !watch_mode {
-        let rows = show::activity(api, 500)
-            .await
-            .map_err(|e| anyhow::anyhow!("Cannot read llama-swap's request log ({e}). Is it running? (llm start)"))?;
+        let rows = show::activity(api, 500).await.map_err(|e| {
+            anyhow::anyhow!(
+                "Cannot read llama-swap's request log ({e}). Is it running? (llm start)"
+            )
+        })?;
         let mut failed: Vec<Value> = rows.into_iter().filter(is_failed).collect();
         if failed.is_empty() {
             println!("No failed requests in llama-swap's recent history.");

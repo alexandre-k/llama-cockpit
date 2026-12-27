@@ -2,7 +2,7 @@ use crate::api::ApiClient;
 use crate::config::AppConfig;
 use anyhow::{Context, Result};
 use chrono::{DateTime, Local, TimeZone};
-use rusqlite::{params, Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::json;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -603,9 +603,7 @@ pub async fn auto_extract_and_save(
 
 pub async fn reindex_embeddings(api: &ApiClient) -> Result<(usize, String)> {
     let Some(model) = select_embedding_model(&api.cfg) else {
-        anyhow::bail!(
-            "No embedding model installed. Run `llm add qwen3-embed` first."
-        );
+        anyhow::bail!("No embedding model installed. Run `llm add qwen3-embed` first.");
     };
     let llm_home = api.cfg.llm_home.clone();
     let model_clone = model.clone();
@@ -745,10 +743,22 @@ mod tests {
     fn crud_and_fts_search() {
         let (dir, store) = temp_db();
         let id1 = store
-            .add("User's workstation has an RTX 4090 with 24GB VRAM.", "hardware,gpu", "manual", None, None)
+            .add(
+                "User's workstation has an RTX 4090 with 24GB VRAM.",
+                "hardware,gpu",
+                "manual",
+                None,
+                None,
+            )
             .unwrap();
         let id2 = store
-            .add("Prefers concise Rust answers without boilerplate.", "prefs", "manual", None, None)
+            .add(
+                "Prefers concise Rust answers without boilerplate.",
+                "prefs",
+                "manual",
+                None,
+                None,
+            )
             .unwrap();
 
         assert_eq!(store.count().unwrap(), 2);
@@ -776,10 +786,22 @@ mod tests {
         let v_food = [0.0f32, 1.0, 0.0];
 
         let id_gpu = store
-            .add("Local CUDA graphics card setup", "hardware", "manual", Some(&v_gpu), Some("qwen3-embed"))
+            .add(
+                "Local CUDA graphics card setup",
+                "hardware",
+                "manual",
+                Some(&v_gpu),
+                Some("qwen3-embed"),
+            )
             .unwrap();
         let _id_food = store
-            .add("Favorite ramen shop in Shibuya", "food", "manual", Some(&v_food), Some("qwen3-embed"))
+            .add(
+                "Favorite ramen shop in Shibuya",
+                "food",
+                "manual",
+                Some(&v_food),
+                Some("qwen3-embed"),
+            )
             .unwrap();
 
         // Query has no overlapping FTS keywords with "Local CUDA graphics card setup",
@@ -814,11 +836,29 @@ mod tests {
         let (dir, store) = temp_db();
         let v = [1.0f32, 0.0, 0.0];
         store
-            .add("User works on llama-cockpit in Rust", "auto", "auto-chat", Some(&v), Some("qwen3-embed"))
+            .add(
+                "User works on llama-cockpit in Rust",
+                "auto",
+                "auto-chat",
+                Some(&v),
+                Some("qwen3-embed"),
+            )
             .unwrap();
-        assert!(store.has_similar("user works on llama-cockpit in rust", None).unwrap());
-        assert!(store.has_similar("Different phrasing", Some(&[0.99, 0.05, 0.0])).unwrap());
-        assert!(!store.has_similar("User likes green tea", Some(&[0.0, 1.0, 0.0])).unwrap());
+        assert!(
+            store
+                .has_similar("user works on llama-cockpit in rust", None)
+                .unwrap()
+        );
+        assert!(
+            store
+                .has_similar("Different phrasing", Some(&[0.99, 0.05, 0.0]))
+                .unwrap()
+        );
+        assert!(
+            !store
+                .has_similar("User likes green tea", Some(&[0.0, 1.0, 0.0]))
+                .unwrap()
+        );
         let _ = std::fs::remove_dir_all(dir);
     }
 

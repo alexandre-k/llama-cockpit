@@ -25,9 +25,9 @@ mod video_maker;
 mod watch;
 
 use api::ApiClient;
-use identity::Signing;
 use clap::{Parser, Subcommand};
 use config::AppConfig;
+use identity::Signing;
 
 #[derive(Parser)]
 #[command(
@@ -107,9 +107,7 @@ enum Commands {
     #[command(name = "add-4b")]
     Add4b,
     /// Measure prompt-reading and generation speed (tok/s)
-    Bench {
-        name: Option<String>,
-    },
+    Bench { name: Option<String> },
     /// Quality test with an HTML report
     Eval {
         #[arg(default_value = "all", value_parser = ["all", "coding", "chat", "translation"])]
@@ -128,9 +126,7 @@ enum Commands {
         no_run: bool,
     },
     /// Choose the default model for analyze/chat
-    Default {
-        name: String,
-    },
+    Default { name: String },
     /// Report files in the models folder that can be removed (deletes nothing)
     Cleanup,
     /// Show or change a model's context window (default 16384 tokens)
@@ -401,33 +397,97 @@ async fn run() -> anyhow::Result<()> {
         Commands::Update => install::cmd_install(&cfg, true).await,
         Commands::Start { update } => install::cmd_start(&cfg, update).await,
         Commands::Models => config::cmd_models(&cfg),
-        Commands::Analyze { source, lang, fast, model, show_thinking, host } => {
+        Commands::Analyze {
+            source,
+            lang,
+            fast,
+            model,
+            show_thinking,
+            host,
+        } => {
             let a = ApiClient::new(&cfg, host.as_deref());
             analyze::cmd_analyze(&a, &source, &lang, fast, model.as_deref(), show_thinking).await
         }
-        Commands::Ocr { image, mode, split, model, crop, max_tokens, out } => {
-            ocr::cmd_ocr(&api, &image, &mode, &split, model.as_deref(), crop.as_deref(), max_tokens, out.as_deref()).await
+        Commands::Ocr {
+            image,
+            mode,
+            split,
+            model,
+            crop,
+            max_tokens,
+            out,
+        } => {
+            ocr::cmd_ocr(
+                &api,
+                &image,
+                &mode,
+                &split,
+                model.as_deref(),
+                crop.as_deref(),
+                max_tokens,
+                out.as_deref(),
+            )
+            .await
         }
         Commands::Chat { model, fast } => chat::cmd_chat(&api, model.as_deref(), fast).await,
         Commands::Monitor { once } => monitor::cmd_monitor(&api, once).await,
         Commands::Add { name, vision } => install::cmd_add(&cfg, name.as_deref(), vision).await,
         Commands::Add4b => install::cmd_add(&cfg, Some("qwen3.5-4b"), false).await,
         Commands::Bench { name } => eval::cmd_bench(&api, name.as_deref()).await,
-        Commands::Eval { what, models, judge, pairs, fast, step, no_run } => {
-            eval::cmd_eval(&api, &what, models.as_deref(), judge.as_deref(), pairs.as_deref(), fast, step, no_run).await
+        Commands::Eval {
+            what,
+            models,
+            judge,
+            pairs,
+            fast,
+            step,
+            no_run,
+        } => {
+            eval::cmd_eval(
+                &api,
+                &what,
+                models.as_deref(),
+                judge.as_deref(),
+                pairs.as_deref(),
+                fast,
+                step,
+                no_run,
+            )
+            .await
         }
         Commands::Default { name } => config::cmd_default(&cfg, &name),
         Commands::Cleanup => orphans::cmd_cleanup(&cfg.models_dir),
         Commands::Ctx { model, size } => config::cmd_ctx(&cfg, model.as_deref(), size.as_deref()),
         Commands::Key { action } => config::cmd_key(&cfg, &action),
-        Commands::Show { target, follow, no_history, no_reasoning, history } => {
-            show::cmd_show(&api, target.as_deref(), follow, no_history, no_reasoning, history).await
+        Commands::Show {
+            target,
+            follow,
+            no_history,
+            no_reasoning,
+            history,
+        } => {
+            show::cmd_show(
+                &api,
+                target.as_deref(),
+                follow,
+                no_history,
+                no_reasoning,
+                history,
+            )
+            .await
         }
         Commands::Watch => watch::cmd_watch(&api).await,
         Commands::Errors { last, watch } => watch::cmd_errors(&api, last, watch).await,
         Commands::Status => install::cmd_status(&cfg),
         Commands::Diag => install::cmd_diag().await,
-        Commands::Agent { site, network, sign, no_sign, bad_signature, what } => {
+        Commands::Agent {
+            site,
+            network,
+            sign,
+            no_sign,
+            bad_signature,
+            what,
+        } => {
             let mut set = agent::Settings::load()?;
             if let Some(s) = site {
                 set.site = s;
@@ -452,7 +512,9 @@ async fn run() -> anyhow::Result<()> {
                     IdentityCommands::SignOut => github::cmd_sign_out(&cfg),
                     IdentityCommands::Show => identity::cmd_show(&cfg),
                     IdentityCommands::Address { url } => identity::cmd_address(&cfg, &url),
-                    IdentityCommands::Check => identity::cmd_check(&cfg, &set.site, bad_signature).await,
+                    IdentityCommands::Check => {
+                        identity::cmd_check(&cfg, &set.site, bad_signature).await
+                    }
                     IdentityCommands::Disable => identity::cmd_disable(&cfg),
                 },
                 AgentCommands::Tools => agent::cmd_tools(&set.site, signer()?).await,
@@ -464,17 +526,28 @@ async fn run() -> anyhow::Result<()> {
                     let args = sats.map_or("{}".into(), |n| format!("{{\"amount_sats\": {n}}}"));
                     agent::cmd_call(&set, signer()?, &cfg.llm_home, "tip", &args).await
                 }
-                AgentCommands::Discover { crawl_site, max, auto } => {
+                AgentCommands::Discover {
+                    crawl_site,
+                    max,
+                    auto,
+                } => {
                     auto.apply(&mut set.guardrails);
-                    agent::cmd_discover(&set, signer()?, &cfg.llm_home, crawl_site.as_deref(), max).await
+                    agent::cmd_discover(&set, signer()?, &cfg.llm_home, crawl_site.as_deref(), max)
+                        .await
                 }
                 AgentCommands::Cashu { what } => match what {
-                    CashuCommands::Balance { mint } => agent::cmd_cashu_balance(&set, mint.as_deref()).await,
-                    CashuCommands::Deposit { sats, mint } => agent::cmd_cashu_deposit(&set, sats, mint.as_deref()).await,
+                    CashuCommands::Balance { mint } => {
+                        agent::cmd_cashu_balance(&set, mint.as_deref()).await
+                    }
+                    CashuCommands::Deposit { sats, mint } => {
+                        agent::cmd_cashu_deposit(&set, sats, mint.as_deref()).await
+                    }
                     CashuCommands::Claim { quote_id, mint } => {
                         agent::cmd_cashu_claim(&set, &quote_id, mint.as_deref()).await
                     }
-                    CashuCommands::Receive { token } => agent::cmd_cashu_receive(&set, &token).await,
+                    CashuCommands::Receive { token } => {
+                        agent::cmd_cashu_receive(&set, &token).await
+                    }
                 },
             }
         }
@@ -497,7 +570,10 @@ async fn run() -> anyhow::Result<()> {
                 let saved = memory::remember(&api, &joined, &tags, "cli").await?;
                 match saved.embedded_with {
                     Some(m) => println!("Saved memory #{} (embedded with {m}).", saved.id),
-                    None => println!("Saved memory #{} (FTS5 keyword index; install qwen3-embed for vector search).", saved.id),
+                    None => println!(
+                        "Saved memory #{} (FTS5 keyword index; install qwen3-embed for vector search).",
+                        saved.id
+                    ),
                 }
                 Ok(())
             }
@@ -508,7 +584,11 @@ async fn run() -> anyhow::Result<()> {
                     println!("(no matching memories)");
                 } else {
                     for h in hits {
-                        let tag_s = if h.tags.is_empty() { String::new() } else { format!(" [{}]", h.tags) };
+                        let tag_s = if h.tags.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" [{}]", h.tags)
+                        };
                         println!("#{}{} ({:.2}): {}", h.id, tag_s, h.score, h.content);
                     }
                 }
@@ -522,8 +602,19 @@ async fn run() -> anyhow::Result<()> {
                 } else {
                     for r in rows {
                         let emb = r.embed_model.as_deref().unwrap_or("fts-only");
-                        let tag_s = if r.tags.is_empty() { String::new() } else { format!(" [{}]", r.tags) };
-                        println!("#{} ({}, {}){}: {}", r.id, memory::format_timestamp(r.created_at), emb, tag_s, r.content);
+                        let tag_s = if r.tags.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" [{}]", r.tags)
+                        };
+                        println!(
+                            "#{} ({}, {}){}: {}",
+                            r.id,
+                            memory::format_timestamp(r.created_at),
+                            emb,
+                            tag_s,
+                            r.content
+                        );
                     }
                 }
                 Ok(())

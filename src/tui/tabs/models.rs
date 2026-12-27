@@ -1,15 +1,15 @@
-use crate::config::{InstalledModelRow, CATALOG};
+use crate::config::{CATALOG, InstalledModelRow};
 use crate::hf_advisor::clean_recommendation_text;
 use crate::install::{HfRepo, HfRepoFiles};
-use crate::orphans::{fmt_gb, fmt_gib, CleanupReport};
+use crate::orphans::{CleanupReport, fmt_gb, fmt_gib};
 use crate::tui::app::DownloadProgress;
-use crate::tui::text::{truncate_display, TextInput};
+use crate::tui::text::{TextInput, truncate_display};
 use crate::tui::ui::{ACCENT, ERR, FG, MUTED, OK, WARN};
+use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Gauge, Paragraph, Row, Table, TableState, Wrap};
-use ratatui::Frame;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum HfSortMode {
@@ -64,9 +64,13 @@ pub fn sort_hf_repos_by(repos: &mut [HfRepo], query: &str, mode: HfSortMode) {
                 let a_id = a.id.to_ascii_lowercase();
                 let b_id = b.id.to_ascii_lowercase();
                 let a_exact = !q_norm.is_empty()
-                    && (a_id.contains(&q_norm) || a_id.contains(&q_hyphen) || a_id.contains(&q_under));
+                    && (a_id.contains(&q_norm)
+                        || a_id.contains(&q_hyphen)
+                        || a_id.contains(&q_under));
                 let b_exact = !q_norm.is_empty()
-                    && (b_id.contains(&q_norm) || b_id.contains(&q_hyphen) || b_id.contains(&q_under));
+                    && (b_id.contains(&q_norm)
+                        || b_id.contains(&q_hyphen)
+                        || b_id.contains(&q_under));
                 let a_cnt = repo_keyword_match_count(&a.id, &tokens);
                 let b_cnt = repo_keyword_match_count(&b.id, &tokens);
                 b_exact
@@ -101,7 +105,10 @@ pub fn hf_keyword_match_summary(query: &str, repos: &[HfRepo]) -> Option<(String
         .count();
     let status = if tokens.len() >= 2 {
         if both_count > 0 {
-            format!("all {} keywords matched in {both_count} repo(s)", tokens.len())
+            format!(
+                "all {} keywords matched in {both_count} repo(s)",
+                tokens.len()
+            )
         } else {
             "no single repo matched all keywords".to_string()
         }
@@ -110,7 +117,10 @@ pub fn hf_keyword_match_summary(query: &str, repos: &[HfRepo]) -> Option<(String
     } else {
         "no direct repo-name match".to_string()
     };
-    Some((format!("Keywords: {} — {status}", per_kw.join(" · ")), both_count > 0))
+    Some((
+        format!("Keywords: {} — {status}", per_kw.join(" · ")),
+        both_count > 0,
+    ))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -201,7 +211,13 @@ impl CompareCandidate {
                         self.url
                     )
                 } else {
-                    format!("{} / {} — {} | {}", self.repo_id, file, fmt_gib(sz), self.url)
+                    format!(
+                        "{} / {} — {} | {}",
+                        self.repo_id,
+                        file,
+                        fmt_gib(sz),
+                        self.url
+                    )
                 }
             }
             (Some(file), None) => format!("{} / {} | {}", self.repo_id, file, self.url),
@@ -276,7 +292,8 @@ impl ModelsState {
 }
 
 pub fn render(f: &mut Frame, area: Rect, state: &ModelsState, spinner: char) {
-    let show_job = state.job_running || state.job_progress.is_some() || !state.job_status.is_empty();
+    let show_job =
+        state.job_running || state.job_progress.is_some() || !state.job_status.is_empty();
     let mut constraints = vec![Constraint::Length(1), Constraint::Min(6)];
     if show_job {
         constraints.push(Constraint::Length(3));
@@ -310,10 +327,19 @@ fn render_subview_bar(f: &mut Frame, area: Rect, state: &ModelsState) {
         }
     };
     let line = Line::from(vec![
-        item(&format!("Installed ({})", state.installed.len()), state.sub_view == ModelsSubView::Installed),
-        item(&format!("Catalog ({})", CATALOG.len()), state.sub_view == ModelsSubView::Catalog),
+        item(
+            &format!("Installed ({})", state.installed.len()),
+            state.sub_view == ModelsSubView::Installed,
+        ),
+        item(
+            &format!("Catalog ({})", CATALOG.len()),
+            state.sub_view == ModelsSubView::Catalog,
+        ),
         item("HuggingFace", state.sub_view == ModelsSubView::HuggingFace),
-        item("Cleanup (read-only)", state.sub_view == ModelsSubView::Cleanup),
+        item(
+            "Cleanup (read-only)",
+            state.sub_view == ModelsSubView::Cleanup,
+        ),
         Span::styled("  h/l or ←/→ switch", Style::default().fg(MUTED)),
     ]);
     f.render_widget(Paragraph::new(line), area);
@@ -327,9 +353,11 @@ fn render_installed(f: &mut Frame, area: Rect, state: &ModelsState) {
 
     if state.installed.is_empty() {
         f.render_widget(
-            Paragraph::new(" No models found. Switch to Catalog (→) to download one, or press 'r' to rescan.")
-                .block(block)
-                .style(Style::default().fg(MUTED)),
+            Paragraph::new(
+                " No models found. Switch to Catalog (→) to download one, or press 'r' to rescan.",
+            )
+            .block(block)
+            .style(Style::default().fg(MUTED)),
             area,
         );
         return;
@@ -398,7 +426,11 @@ fn render_installed(f: &mut Frame, area: Rect, state: &ModelsState) {
         .highlight_symbol("▸ ");
 
     let mut ts = TableState::default();
-    ts.select(Some(state.installed_sel.min(state.installed.len().saturating_sub(1))));
+    ts.select(Some(
+        state
+            .installed_sel
+            .min(state.installed.len().saturating_sub(1)),
+    ));
     f.render_stateful_widget(table, area, &mut ts);
 }
 
@@ -410,7 +442,10 @@ fn render_catalog(f: &mut Frame, area: Rect, state: &ModelsState) {
 
     let filter_border = if state.filtering { ACCENT } else { MUTED };
     let vis_badge = if state.catalog_vision {
-        Span::styled("  --vision: ON ", Style::default().fg(OK).add_modifier(Modifier::BOLD))
+        Span::styled(
+            "  --vision: ON ",
+            Style::default().fg(OK).add_modifier(Modifier::BOLD),
+        )
     } else {
         Span::styled("  --vision: off ", Style::default().fg(MUTED))
     };
@@ -444,8 +479,12 @@ fn render_catalog(f: &mut Frame, area: Rect, state: &ModelsState) {
     );
     if state.filtering {
         let (before, _) = state.catalog_filter.split_at_cursor();
-        let before_w = before.chars().map(crate::tui::text::char_width).sum::<usize>() as u16;
-        let cx = (chunks[0].x + 1 + 3 + before_w).min(chunks[0].x + chunks[0].width.saturating_sub(2));
+        let before_w = before
+            .chars()
+            .map(crate::tui::text::char_width)
+            .sum::<usize>() as u16;
+        let cx =
+            (chunks[0].x + 1 + 3 + before_w).min(chunks[0].x + chunks[0].width.saturating_sub(2));
         let cy = chunks[0].y + 1;
         f.set_cursor_position((cx, cy));
     }
@@ -539,12 +578,18 @@ fn render_cleanup(f: &mut Frame, area: Rect, state: &ModelsState) {
 
     if !report.removable.is_empty() {
         lines.push(Line::from(Span::styled(
-            format!(" Safe to remove (total {}):", fmt_gb(report.total_removable_bytes)),
+            format!(
+                " Safe to remove (total {}):",
+                fmt_gb(report.total_removable_bytes)
+            ),
             Style::default().fg(OK).add_modifier(Modifier::BOLD),
         )));
         for item in &report.removable {
             lines.push(Line::from(vec![
-                Span::styled(format!("   {:>8}  ", fmt_gb(item.size)), Style::default().fg(WARN)),
+                Span::styled(
+                    format!("   {:>8}  ", fmt_gb(item.size)),
+                    Style::default().fg(WARN),
+                ),
                 Span::raw(item.rel.clone()),
             ]));
             lines.push(Line::from(Span::styled(
@@ -587,7 +632,10 @@ fn render_cleanup(f: &mut Frame, area: Rect, state: &ModelsState) {
         Style::default().add_modifier(Modifier::BOLD),
     )));
     if report.owners.is_empty() {
-        lines.push(Line::from(Span::styled("   (no vision projectors)", Style::default().fg(MUTED))));
+        lines.push(Line::from(Span::styled(
+            "   (no vision projectors)",
+            Style::default().fg(MUTED),
+        )));
     } else {
         for (rel, own) in &report.owners {
             let list = if own.is_empty() {
@@ -616,7 +664,10 @@ fn render_huggingface(f: &mut Frame, area: Rect, state: &ModelsState, spinner: c
 
     let search_border = if state.filtering { ACCENT } else { MUTED };
     let ai_badge = if state.hf_ai_enabled {
-        Span::styled("  [AI: ON]", Style::default().fg(OK).add_modifier(Modifier::BOLD))
+        Span::styled(
+            "  [AI: ON]",
+            Style::default().fg(OK).add_modifier(Modifier::BOLD),
+        )
     } else {
         Span::styled("  [AI: off]", Style::default().fg(MUTED))
     };
@@ -656,8 +707,12 @@ fn render_huggingface(f: &mut Frame, area: Rect, state: &ModelsState, spinner: c
     );
     if state.filtering {
         let (before, _) = state.hf_query.split_at_cursor();
-        let before_w = before.chars().map(crate::tui::text::char_width).sum::<usize>() as u16;
-        let cx = (chunks[0].x + 1 + 3 + before_w).min(chunks[0].x + chunks[0].width.saturating_sub(2));
+        let before_w = before
+            .chars()
+            .map(crate::tui::text::char_width)
+            .sum::<usize>() as u16;
+        let cx =
+            (chunks[0].x + 1 + 3 + before_w).min(chunks[0].x + chunks[0].width.saturating_sub(2));
         let cy = chunks[0].y + 1;
         f.set_cursor_position((cx, cy));
     }
@@ -765,14 +820,16 @@ fn render_huggingface(f: &mut Frame, area: Rect, state: &ModelsState, spinner: c
     match &state.hf_files {
         None => {
             f.render_widget(
-                Paragraph::new(" Select a repository and press Enter to list GGUF & vision (mmproj) files.")
-                    .block(
-                        Block::default()
-                            .title(" GGUF Files ")
-                            .borders(Borders::ALL)
-                            .border_style(Style::default().fg(file_border)),
-                    )
-                    .style(Style::default().fg(MUTED)),
+                Paragraph::new(
+                    " Select a repository and press Enter to list GGUF & vision (mmproj) files.",
+                )
+                .block(
+                    Block::default()
+                        .title(" GGUF Files ")
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(file_border)),
+                )
+                .style(Style::default().fg(MUTED)),
                 cols[1],
             );
         }
@@ -858,7 +915,9 @@ fn render_hf_advisor(f: &mut Frame, area: Rect, state: &ModelsState, spinner: ch
     let title = if state.hf_ai_running {
         format!(" {spinner} AI Advisor (llama-swap · {model_label}) — X/Esc cancel ")
     } else {
-        format!(" AI Advisor ({model_label}{cmp_note} · x:select c:copy C:compare r:advise m:model J/K:scroll) ")
+        format!(
+            " AI Advisor ({model_label}{cmp_note} · x:select c:copy C:compare r:advise m:model J/K:scroll) "
+        )
     };
     let border_col = if state.hf_ai_running {
         ACCENT
@@ -904,7 +963,10 @@ fn render_hf_advisor(f: &mut Frame, area: Rect, state: &ModelsState, spinner: ch
         } else {
             state.hf_ai_status.clone()
         };
-        (format!("{header_prefix} {spinner} {st}"), Style::default().fg(ACCENT))
+        (
+            format!("{header_prefix} {spinner} {st}"),
+            Style::default().fg(ACCENT),
+        )
     } else if let Some(ref err) = state.hf_ai_error {
         (format!("{header_prefix} {err}"), Style::default().fg(WARN))
     } else {
@@ -944,7 +1006,10 @@ fn render_job_strip(f: &mut Frame, area: Rect, state: &ModelsState, spinner: cha
         .border_style(Style::default().fg(border_col));
 
     if let Some(ref p) = state.job_progress {
-        let ratio = p.pct.map(|v| (v as f64 / 100.0).clamp(0.0, 1.0)).unwrap_or(0.0);
+        let ratio = p
+            .pct
+            .map(|v| (v as f64 / 100.0).clamp(0.0, 1.0))
+            .unwrap_or(0.0);
         let size_s = match p.total_bytes {
             Some(t) => format!(
                 "{}% ({:.1}/{:.1} MB)",

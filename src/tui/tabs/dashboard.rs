@@ -1,14 +1,14 @@
 use crate::api::fmt_num;
 use crate::install::StatusSnapshot;
-use crate::monitor::{mib_str, MonitorSnapshot};
+use crate::monitor::{MonitorSnapshot, mib_str};
 use crate::tui::app::DownloadProgress;
 use crate::tui::text::truncate_display;
 use crate::tui::ui::{ACCENT, ERR, FG, MUTED, OK, WARN};
+use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Gauge, Paragraph, Wrap};
-use ratatui::Frame;
 use std::collections::VecDeque;
 
 pub struct DashboardState {
@@ -86,11 +86,7 @@ fn status_height(width: u16, status: Option<&StatusSnapshot>) -> u16 {
 }
 
 fn gauges_height(width: u16) -> u16 {
-    if width < 100 {
-        9
-    } else {
-        5
-    }
+    if width < 100 { 9 } else { 5 }
 }
 
 fn render_status_card(f: &mut Frame, area: Rect, state: &DashboardState) {
@@ -101,7 +97,9 @@ fn render_status_card(f: &mut Frame, area: Rect, state: &DashboardState) {
 
     let Some(s) = &state.status else {
         f.render_widget(
-            Paragraph::new(" Loading status...").block(block).style(Style::default().fg(MUTED)),
+            Paragraph::new(" Loading status...")
+                .block(block)
+                .style(Style::default().fg(MUTED)),
             area,
         );
         return;
@@ -109,7 +107,10 @@ fn render_status_card(f: &mut Frame, area: Rect, state: &DashboardState) {
 
     let srv_span = if s.server_running {
         let owned = if state.server_owned { " (TUI)" } else { "" };
-        Span::styled(format!("● running{owned}"), Style::default().fg(OK).add_modifier(Modifier::BOLD))
+        Span::styled(
+            format!("● running{owned}"),
+            Style::default().fg(OK).add_modifier(Modifier::BOLD),
+        )
     } else {
         Span::styled("○ stopped", Style::default().fg(MUTED))
     };
@@ -182,7 +183,10 @@ fn render_status_card(f: &mut Frame, area: Rect, state: &DashboardState) {
         ]));
         lines.push(Line::from(vec![
             Span::styled(" Models: ", Style::default().fg(MUTED)),
-            Span::raw(format!("{} · {} · {}", s.model_count, s.default_model, s.disk_used)),
+            Span::raw(format!(
+                "{} · {} · {}",
+                s.model_count, s.default_model, s.disk_used
+            )),
         ]));
     }
 
@@ -201,7 +205,10 @@ fn render_status_card(f: &mut Frame, area: Rect, state: &DashboardState) {
     }
     if !warns.is_empty() {
         lines.push(Line::from(vec![
-            Span::styled(" Warn: ", Style::default().fg(WARN).add_modifier(Modifier::BOLD)),
+            Span::styled(
+                " Warn: ",
+                Style::default().fg(WARN).add_modifier(Modifier::BOLD),
+            ),
             Span::styled(warns.join(" · "), Style::default().fg(WARN)),
         ]));
     }
@@ -303,8 +310,11 @@ fn render_gauges(f: &mut Frame, area: Rect, mon: Option<&MonitorSnapshot>) {
                 sub[0],
             );
             f.render_widget(
-                Paragraph::new(format!("llama-server RSS: {}", mib_str(m.ram.server_rss_mib)))
-                    .style(Style::default().fg(MUTED)),
+                Paragraph::new(format!(
+                    "llama-server RSS: {}",
+                    mib_str(m.ram.server_rss_mib)
+                ))
+                .style(Style::default().fg(MUTED)),
                 sub[1],
             );
         } else {
@@ -318,7 +328,9 @@ fn render_gauges(f: &mut Frame, area: Rect, mon: Option<&MonitorSnapshot>) {
         }
     } else {
         f.render_widget(
-            Paragraph::new(" Loading...").block(ram_block).style(Style::default().fg(MUTED)),
+            Paragraph::new(" Loading...")
+                .block(ram_block)
+                .style(Style::default().fg(MUTED)),
             cols[1],
         );
     }
@@ -354,7 +366,11 @@ fn render_gauges(f: &mut Frame, area: Rect, mon: Option<&MonitorSnapshot>) {
                     .label(label),
                 sub[0],
             );
-            let meta = format!("models {:.1} GB · {}", m.disk.models_bytes as f64 / 1e9, m.disk.models_dir);
+            let meta = format!(
+                "models {:.1} GB · {}",
+                m.disk.models_bytes as f64 / 1e9,
+                m.disk.models_dir
+            );
             f.render_widget(
                 Paragraph::new(truncate_display(&meta, sub[1].width as usize))
                     .style(Style::default().fg(MUTED)),
@@ -371,7 +387,9 @@ fn render_gauges(f: &mut Frame, area: Rect, mon: Option<&MonitorSnapshot>) {
         }
     } else {
         f.render_widget(
-            Paragraph::new(" Loading...").block(disk_block).style(Style::default().fg(MUTED)),
+            Paragraph::new(" Loading...")
+                .block(disk_block)
+                .style(Style::default().fg(MUTED)),
             cols[2],
         );
     }
@@ -380,7 +398,11 @@ fn render_gauges(f: &mut Frame, area: Rect, mon: Option<&MonitorSnapshot>) {
 fn bar_str(frac: f64, width: usize) -> String {
     let f = frac.clamp(0.0, 1.0);
     let full = (f * width as f64) as usize;
-    format!("{}{}", "█".repeat(full), "░".repeat(width.saturating_sub(full)))
+    format!(
+        "{}{}",
+        "█".repeat(full),
+        "░".repeat(width.saturating_sub(full))
+    )
 }
 
 fn render_models_panel(f: &mut Frame, area: Rect, state: &DashboardState) {
@@ -408,7 +430,10 @@ fn render_models_panel(f: &mut Frame, area: Rect, state: &DashboardState) {
     if !mon.server_online {
         lines.push(Line::from(vec![
             Span::styled(" llama-swap is not running. ", Style::default().fg(WARN)),
-            Span::styled("Press 's' to start, 'S' to start with --update, or 'I' to install.", Style::default().fg(MUTED)),
+            Span::styled(
+                "Press 's' to start, 'S' to start with --update, or 'I' to install.",
+                Style::default().fg(MUTED),
+            ),
         ]));
     } else if mon.models.is_empty() {
         lines.push(Line::from(Span::styled(
@@ -423,14 +448,24 @@ fn render_models_panel(f: &mut Frame, area: Rect, state: &DashboardState) {
                 .unwrap_or_else(|| "?".to_string());
             let state_col = if m.state == "ready" { OK } else { WARN };
             lines.push(Line::from(vec![
-                Span::styled(format!(" {}", m.id), Style::default().fg(FG).add_modifier(Modifier::BOLD)),
+                Span::styled(
+                    format!(" {}", m.id),
+                    Style::default().fg(FG).add_modifier(Modifier::BOLD),
+                ),
                 Span::raw("  "),
                 Span::styled(format!("({})", m.state), Style::default().fg(state_col)),
-                Span::styled(format!("  unloads after {ttl_s}s idle"), Style::default().fg(MUTED)),
+                Span::styled(
+                    format!("  unloads after {ttl_s}s idle"),
+                    Style::default().fg(MUTED),
+                ),
             ]));
             if let (Some(np), Some(sz)) = (m.n_params, m.size) {
                 lines.push(Line::from(Span::styled(
-                    format!("   {:.1}B parameters · file {:.1} GB", np as f64 / 1e9, sz as f64 / 1e9),
+                    format!(
+                        "   {:.1}B parameters · file {:.1} GB",
+                        np as f64 / 1e9,
+                        sz as f64 / 1e9
+                    ),
                     Style::default().fg(MUTED),
                 )));
             }
@@ -462,7 +497,10 @@ fn render_models_panel(f: &mut Frame, area: Rect, state: &DashboardState) {
                     )));
                     continue;
                 }
-                let el_s = s.elapsed_s.map(|e| format!(" · {e:.0}s")).unwrap_or_default();
+                let el_s = s
+                    .elapsed_s
+                    .map(|e| format!(" · {e:.0}s"))
+                    .unwrap_or_default();
                 let wait_s = if s.waiting_count > 1 {
                     format!(" · {} waiting/running", s.waiting_count)
                 } else {
@@ -470,7 +508,10 @@ fn render_models_panel(f: &mut Frame, area: Rect, state: &DashboardState) {
                 };
                 lines.push(Line::from(vec![
                     Span::styled("   Request  ", Style::default().fg(MUTED)),
-                    Span::styled(format!("from {}", s.sender), Style::default().add_modifier(Modifier::BOLD)),
+                    Span::styled(
+                        format!("from {}", s.sender),
+                        Style::default().add_modifier(Modifier::BOLD),
+                    ),
                     Span::raw(format!("{el_s}{wait_s}")),
                 ]));
                 let ph_label = match s.phase.as_str() {
@@ -482,7 +523,10 @@ fn render_models_panel(f: &mut Frame, area: Rect, state: &DashboardState) {
                 if s.phase == "reading" {
                     lines.push(Line::from(vec![
                         Span::styled("   Now      ", Style::default().fg(MUTED)),
-                        Span::styled(ph_label.to_string(), Style::default().fg(WARN).add_modifier(Modifier::BOLD)),
+                        Span::styled(
+                            ph_label.to_string(),
+                            Style::default().fg(WARN).add_modifier(Modifier::BOLD),
+                        ),
                         Span::raw(format!(
                             " · {} prompt, {} cached, {} processed",
                             fmt_num(s.used),
@@ -502,7 +546,10 @@ fn render_models_panel(f: &mut Frame, area: Rect, state: &DashboardState) {
                         .unwrap_or_default();
                     lines.push(Line::from(vec![
                         Span::styled("   Now      ", Style::default().fg(MUTED)),
-                        Span::styled(ph_label.to_string(), Style::default().fg(WARN).add_modifier(Modifier::BOLD)),
+                        Span::styled(
+                            ph_label.to_string(),
+                            Style::default().fg(WARN).add_modifier(Modifier::BOLD),
+                        ),
                         Span::raw(format!(" · {} tokens{rate_s}{rem_s}", fmt_num(s.decoded))),
                     ]));
                 }
@@ -632,7 +679,10 @@ fn render_log_drawer(f: &mut Frame, area: Rect, state: &DashboardState, spinner:
     };
 
     if let Some((ga, p)) = gauge_area {
-        let ratio = p.pct.map(|v| (v as f64 / 100.0).clamp(0.0, 1.0)).unwrap_or(0.0);
+        let ratio = p
+            .pct
+            .map(|v| (v as f64 / 100.0).clamp(0.0, 1.0))
+            .unwrap_or(0.0);
         let size_s = match p.total_bytes {
             Some(t) => format!("{:.1}/{:.1} MB", p.done_bytes as f64 / 1e6, t as f64 / 1e6),
             None => format!("{:.1} MB", p.done_bytes as f64 / 1e6),
@@ -654,7 +704,10 @@ fn render_log_drawer(f: &mut Frame, area: Rect, state: &DashboardState, spinner:
 
     if log_area.height > 0 && (gauge_area.is_none() || inner.height >= 2) {
         let max_lines = log_area.height as usize;
-        let skip = state.logs.len().saturating_sub(max_lines + state.log_scroll as usize);
+        let skip = state
+            .logs
+            .len()
+            .saturating_sub(max_lines + state.log_scroll as usize);
         let lines: Vec<Line<'static>> = state
             .logs
             .iter()

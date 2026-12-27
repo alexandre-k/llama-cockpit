@@ -1,12 +1,14 @@
 use crate::api::ApiClient;
-use crate::config::{say, warn, write_config, AppConfig, CATALOG, DEFAULT_MODEL_FILE, DEFAULT_MODEL_URL};
+use crate::config::{
+    AppConfig, CATALOG, DEFAULT_MODEL_FILE, DEFAULT_MODEL_URL, say, warn, write_config,
+};
 use crate::watch;
-use anyhow::{bail, Context, Result};
+use anyhow::{Context, Result, bail};
 use flate2::read::GzDecoder;
 use futures_util::StreamExt;
 use regex::Regex;
-use reqwest::header::{ACCEPT, RANGE, USER_AGENT};
 use reqwest::Client;
+use reqwest::header::{ACCEPT, RANGE, USER_AGENT};
 use serde_json::Value;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
@@ -78,10 +80,16 @@ fn is_root_user() -> bool {
 }
 
 pub fn avail_ram_gb() -> u64 {
-    let Ok(txt) = fs::read_to_string("/proc/meminfo") else { return 0 };
+    let Ok(txt) = fs::read_to_string("/proc/meminfo") else {
+        return 0;
+    };
     for line in txt.lines() {
         if let Some(rest) = line.strip_prefix("MemAvailable:") {
-            let kb: u64 = rest.split_whitespace().next().and_then(|s| s.parse().ok()).unwrap_or(0);
+            let kb: u64 = rest
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse().ok())
+                .unwrap_or(0);
             return kb / 1_048_576;
         }
     }
@@ -101,7 +109,10 @@ pub fn lan_ip(cfg: &AppConfig) -> String {
     if cfg.listen_host != "0.0.0.0" {
         return cfg.listen_host.clone();
     }
-    if let Ok(out) = Command::new("ip").args(["-4", "route", "get", "1.1.1.1"]).output() {
+    if let Ok(out) = Command::new("ip")
+        .args(["-4", "route", "get", "1.1.1.1"])
+        .output()
+    {
         let s = String::from_utf8_lossy(&out.stdout);
         let parts: Vec<&str> = s.split_whitespace().collect();
         for w in parts.windows(2) {
@@ -150,7 +161,11 @@ fn firewall_hint(cfg: &AppConfig) {
 pub fn is_nvidia_uvm_loaded() -> bool {
     Command::new("lsmod")
         .output()
-        .map(|o| String::from_utf8_lossy(&o.stdout).lines().any(|l| l.starts_with("nvidia_uvm ")))
+        .map(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .lines()
+                .any(|l| l.starts_with("nvidia_uvm "))
+        })
         .unwrap_or(false)
 }
 
@@ -158,7 +173,9 @@ pub fn gpu_on(cfg: &AppConfig) {
     if is_nvidia_uvm_loaded() {
         return;
     }
-    let _ = Command::new("sudo").args(["modprobe", "nvidia_uvm"]).status();
+    let _ = Command::new("sudo")
+        .args(["modprobe", "nvidia_uvm"])
+        .status();
     if cfg.unload_nvidia_drm {
         let _ = Command::new("sudo")
             .args(["modprobe", "-r", "nvidia_drm", "nvidia_modeset"])
@@ -287,9 +304,20 @@ pub async fn fetch_diag() -> Result<Vec<DiagRelease>> {
     let mut out = Vec::new();
     if let Some(arr) = releases.as_array() {
         for r in arr {
-            let tag = r.get("tag_name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let prerelease = r.get("prerelease").and_then(|v| v.as_bool()).unwrap_or(false);
-            let assets = r.get("assets").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+            let tag = r
+                .get("tag_name")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .to_string();
+            let prerelease = r
+                .get("prerelease")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            let assets = r
+                .get("assets")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
             let mut linux_assets = Vec::new();
             for a in &assets {
                 let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -334,7 +362,11 @@ pub async fn send_with_hf_auth(
         }
         let resp = req.send().await?;
         if resp.status().is_redirection() {
-            if let Some(loc) = resp.headers().get(reqwest::header::LOCATION).and_then(|v| v.to_str().ok()) {
+            if let Some(loc) = resp
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .and_then(|v| v.to_str().ok())
+            {
                 current = current.join(loc)?;
                 continue;
             }
@@ -373,7 +405,11 @@ pub async fn download_resumable_progress(
     dest: &Path,
     tx: &tokio::sync::mpsc::UnboundedSender<ProgressMsg>,
 ) -> Result<()> {
-    let fname = dest.file_name().unwrap_or_default().to_string_lossy().to_string();
+    let fname = dest
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_string();
     if dest.exists() && fs::metadata(dest).map(|m| m.len() > 0).unwrap_or(false) {
         let _ = tx.send(ProgressMsg::Log(format!("have {fname}")));
         return Ok(());
@@ -449,7 +485,9 @@ pub async fn download_resumable_progress(
                     let pct = total
                         .filter(|&x| x > 0)
                         .map(|t| ((done as f64 / t as f64) * 100.0).min(100.0) as u8);
-                    let p_key = pct.map(|p| p as usize).unwrap_or(done as usize / (1024 * 1024));
+                    let p_key = pct
+                        .map(|p| p as usize)
+                        .unwrap_or(done as usize / (1024 * 1024));
                     if p_key != last_pct {
                         last_pct = p_key;
                         let _ = tx.send(ProgressMsg::Download {
@@ -475,7 +513,9 @@ pub async fn download_resumable_progress(
                     file: fname.clone(),
                     done_bytes: done,
                     total_bytes: total,
-                    pct: total.filter(|&x| x > 0).map(|t| ((done as f64 / t as f64) * 100.0) as u8),
+                    pct: total
+                        .filter(|&x| x > 0)
+                        .map(|t| ((done as f64 / t as f64) * 100.0) as u8),
                     retry: Some((attempt, msg.clone())),
                 });
                 let _ = tx.send(ProgressMsg::Warn(msg));
@@ -539,7 +579,10 @@ pub async fn install_llamacpp_progress(
     tx: &tokio::sync::mpsc::UnboundedSender<ProgressMsg>,
 ) -> Result<()> {
     let tag_file = cfg.lcpp_dir.join(".tag");
-    let cur = fs::read_to_string(&tag_file).ok().map(|s| s.trim().to_string()).unwrap_or_default();
+    let cur = fs::read_to_string(&tag_file)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
     if !cur.is_empty() && cfg.lcpp_dir.join("llama-server").exists() && !update {
         let _ = tx.send(ProgressMsg::Log(format!("llama.cpp {cur} (installed)")));
         return Ok(());
@@ -563,7 +606,9 @@ pub async fn install_llamacpp_progress(
     .await
     .ok()
     .flatten();
-    let _ = tx.send(ProgressMsg::Log(format!("Installing llama.cpp {tag} (CUDA build)")));
+    let _ = tx.send(ProgressMsg::Log(format!(
+        "Installing llama.cpp {tag} (CUDA build)"
+    )));
     let tmp = temp_subdir("llm-lcpp")?;
     let llama_tgz = tmp.join("llama.tgz");
     download_resumable_progress(&url, &llama_tgz, tx).await?;
@@ -592,7 +637,10 @@ pub async fn install_swap_progress(
     tx: &tokio::sync::mpsc::UnboundedSender<ProgressMsg>,
 ) -> Result<()> {
     let tag_file = cfg.bin_dir.join(".swap-tag");
-    let cur = fs::read_to_string(&tag_file).ok().map(|s| s.trim().to_string()).unwrap_or_default();
+    let cur = fs::read_to_string(&tag_file)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
     let swap_bin = cfg.bin_dir.join("llama-swap");
     if !cur.is_empty() && swap_bin.exists() && !update {
         let _ = tx.send(ProgressMsg::Log(format!("llama-swap {cur} (installed)")));
@@ -646,7 +694,11 @@ pub async fn run_install_progress(
         )));
     }
     let mut all = Vec::new();
-    crate::config::walk_files(&cfg.models_dir, &["blobs", "manifests", "metadata"], &mut all);
+    crate::config::walk_files(
+        &cfg.models_dir,
+        &["blobs", "manifests", "metadata"],
+        &mut all,
+    );
     let has_main = all
         .iter()
         .any(|(_, f)| f.ends_with(".gguf") && !f.to_lowercase().starts_with("mmproj"));
@@ -749,7 +801,10 @@ pub async fn add_model_progress(
         entry.gb,
         cfg.models_dir.display()
     )));
-    let model_url = format!("https://huggingface.co/{}/resolve/main/{}", entry.repo, entry.file);
+    let model_url = format!(
+        "https://huggingface.co/{}/resolve/main/{}",
+        entry.repo, entry.file
+    );
     download_resumable_progress(&model_url, &cfg.models_dir.join(entry.file), tx).await?;
     if use_vision {
         if entry.mmproj.is_empty() {
@@ -786,7 +841,9 @@ pub async fn add_model_progress(
     if !id.is_empty() {
         fs::write(cfg.default_model_path(), format!("{id}\n"))?;
     }
-    Ok(format!("Added '{id}' and set as default. Restart server to apply."))
+    Ok(format!(
+        "Added '{id}' and set as default. Restart server to apply."
+    ))
 }
 
 pub async fn download_mmproj_progress(
@@ -884,7 +941,11 @@ async fn download_resumable(url: &str, dest: &Path) -> Result<()> {
                         let pct = ((done as f64 / t as f64) * 100.0) as usize;
                         if pct != last_pct {
                             last_pct = pct;
-                            eprint!("\r    {pct:3}%  ({:.1} / {:.1} MB)", done as f64 / 1e6, t as f64 / 1e6);
+                            eprint!(
+                                "\r    {pct:3}%  ({:.1} / {:.1} MB)",
+                                done as f64 / 1e6,
+                                t as f64 / 1e6
+                            );
                             let _ = io::stderr().flush();
                         }
                     }
@@ -899,7 +960,9 @@ async fn download_resumable(url: &str, dest: &Path) -> Result<()> {
         if let Some(e) = err_retry {
             if attempt < 5 {
                 eprintln!();
-                warn(&format!("Stream interrupted ({e}), resuming ({attempt}/5)..."));
+                warn(&format!(
+                    "Stream interrupted ({e}), resuming ({attempt}/5)..."
+                ));
                 tokio::time::sleep(Duration::from_secs(3)).await;
                 continue;
             }
@@ -939,7 +1002,10 @@ async fn latest_asset(repo: &str, pattern: &str) -> Option<(String, String)> {
                 let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
                 if rx.is_match(name) {
                     let tag = rel.get("tag_name").and_then(|v| v.as_str())?.to_string();
-                    let dl = a.get("browser_download_url").and_then(|v| v.as_str())?.to_string();
+                    let dl = a
+                        .get("browser_download_url")
+                        .and_then(|v| v.as_str())?
+                        .to_string();
                     return Some((tag, dl));
                 }
             }
@@ -958,7 +1024,12 @@ fn unpack_tgz_strip1(tgz: &Path, dest_dir: &Path) -> Result<()> {
         let mut comps = path.components();
         comps.next(); // strip first component
         let rel: PathBuf = comps
-            .filter(|c| !matches!(c, Component::ParentDir | Component::RootDir | Component::Prefix(_)))
+            .filter(|c| {
+                !matches!(
+                    c,
+                    Component::ParentDir | Component::RootDir | Component::Prefix(_)
+                )
+            })
             .collect();
         if rel.as_os_str().is_empty() {
             continue;
@@ -993,7 +1064,10 @@ fn unpack_single_binary(tgz: &Path, bin_name: &str, dest_path: &Path) -> Result<
             return Ok(());
         }
     }
-    bail!("Binary '{bin_name}' not found inside archive {}", tgz.display());
+    bail!(
+        "Binary '{bin_name}' not found inside archive {}",
+        tgz.display()
+    );
 }
 
 fn temp_subdir(prefix: &str) -> Result<PathBuf> {
@@ -1008,7 +1082,10 @@ fn temp_subdir(prefix: &str) -> Result<PathBuf> {
 
 pub async fn install_llamacpp(cfg: &AppConfig, update: bool) -> Result<()> {
     let tag_file = cfg.lcpp_dir.join(".tag");
-    let cur = fs::read_to_string(&tag_file).ok().map(|s| s.trim().to_string()).unwrap_or_default();
+    let cur = fs::read_to_string(&tag_file)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
     if !cur.is_empty() && cfg.lcpp_dir.join("llama-server").exists() && !update {
         println!("    llama.cpp {cur} (installed; update with: llm update)");
         return Ok(());
@@ -1019,7 +1096,9 @@ pub async fn install_llamacpp(cfg: &AppConfig, update: bool) -> Result<()> {
     )
     .await
     else {
-        bail!("No llama.cpp CUDA build found in the recent releases. Run: llm diag and open an issue with the output.");
+        bail!(
+            "No llama.cpp CUDA build found in the recent releases. Run: llm diag and open an issue with the output."
+        );
     };
     if cur == tag {
         println!("    llama.cpp {tag} (up to date)");
@@ -1054,13 +1133,17 @@ pub async fn install_llamacpp(cfg: &AppConfig, update: bool) -> Result<()> {
 
 pub async fn install_swap(cfg: &AppConfig, update: bool) -> Result<()> {
     let tag_file = cfg.bin_dir.join(".swap-tag");
-    let cur = fs::read_to_string(&tag_file).ok().map(|s| s.trim().to_string()).unwrap_or_default();
+    let cur = fs::read_to_string(&tag_file)
+        .ok()
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default();
     let swap_bin = cfg.bin_dir.join("llama-swap");
     if !cur.is_empty() && swap_bin.exists() && !update {
         println!("    llama-swap {cur} (installed; update with: llm update)");
         return Ok(());
     }
-    let Some((tag, url)) = latest_asset("mostlygeek/llama-swap", r"_linux_amd64\.tar\.gz$").await else {
+    let Some((tag, url)) = latest_asset("mostlygeek/llama-swap", r"_linux_amd64\.tar\.gz$").await
+    else {
         bail!("Could not find llama-swap on GitHub.");
     };
     if cur == tag {
@@ -1106,7 +1189,14 @@ fn check_runs(cfg: &AppConfig) -> Result<()> {
         .filter(|l| l.to_lowercase().contains("cuda0"))
         .collect();
     if cuda_lines.is_empty() {
-        for line in combined.lines().rev().take(5).collect::<Vec<_>>().into_iter().rev() {
+        for line in combined
+            .lines()
+            .rev()
+            .take(5)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+        {
             eprintln!("{line}");
         }
         bail!("llama.cpp does not see the NVIDIA GPU (see above).");
@@ -1119,7 +1209,9 @@ fn check_runs(cfg: &AppConfig) -> Result<()> {
 
 pub async fn cmd_install(cfg: &AppConfig, update: bool) -> Result<()> {
     if update && port_open(cfg.port) {
-        bail!("llama-swap is running. Stop it (Ctrl+C in its terminal) first, or use: llm start --update");
+        bail!(
+            "llama-swap is running. Stop it (Ctrl+C in its terminal) first, or use: llm start --update"
+        );
     }
     if is_root_user() {
         bail!("Run as your normal user.");
@@ -1134,12 +1226,21 @@ pub async fn cmd_install(cfg: &AppConfig, update: bool) -> Result<()> {
     install_swap(cfg, update).await?;
     if !cfg.key_off() && cfg.api_key().is_none() {
         cfg.create_api_key()?;
-        say(&format!("Created an API key for network access: {}", cfg.key_file.display()));
+        say(&format!(
+            "Created an API key for network access: {}",
+            cfg.key_file.display()
+        ));
     }
     say(&format!("Models in {}", cfg.models_dir.display()));
     let mut all = Vec::new();
-    crate::config::walk_files(&cfg.models_dir, &["blobs", "manifests", "metadata"], &mut all);
-    let has_main = all.iter().any(|(_, f)| f.ends_with(".gguf") && !f.to_lowercase().starts_with("mmproj"));
+    crate::config::walk_files(
+        &cfg.models_dir,
+        &["blobs", "manifests", "metadata"],
+        &mut all,
+    );
+    let has_main = all
+        .iter()
+        .any(|(_, f)| f.ends_with(".gguf") && !f.to_lowercase().starts_with("mmproj"));
     if !has_main {
         say("No models found: downloading Qwen3.5 4B, Q4_K_M (2.7 GB)");
         download_resumable(DEFAULT_MODEL_URL, &cfg.models_dir.join(DEFAULT_MODEL_FILE)).await?;
@@ -1148,7 +1249,9 @@ pub async fn cmd_install(cfg: &AppConfig, update: bool) -> Result<()> {
     for (id, _, _) in cfg.read_installed_models() {
         println!("    {id}");
     }
-    say(&format!("Default model for analyze/chat: {def}   (change with: llm default NAME)"));
+    say(&format!(
+        "Default model for analyze/chat: {def}   (change with: llm default NAME)"
+    ));
     say("Checking the GPU");
     check_runs(cfg)?;
     let ip = lan_ip(cfg);
@@ -1166,7 +1269,10 @@ pub async fn cmd_install(cfg: &AppConfig, update: bool) -> Result<()> {
         "  Any OpenAI-compatible app: base URL http://{ip}:{}/v1, model = a name from 'llm models',",
         cfg.port
     );
-    println!("                             API key = the contents of {}", cfg.key_file.display());
+    println!(
+        "                             API key = the contents of {}",
+        cfg.key_file.display()
+    );
     println!("    (Qwen3.5 models also have a \":fast\" name with thinking off)");
     Ok(())
 }
@@ -1175,10 +1281,14 @@ pub async fn cmd_start(cfg: &AppConfig, update: bool) -> Result<()> {
     if update {
         say("Checking for newer builds");
         if let Err(e) = install_llamacpp(cfg, true).await {
-            warn(&format!("Could not update llama.cpp ({e}); starting with the installed build."));
+            warn(&format!(
+                "Could not update llama.cpp ({e}); starting with the installed build."
+            ));
         }
         if let Err(e) = install_swap(cfg, true).await {
-            warn(&format!("Could not update llama-swap ({e}); starting with the installed version."));
+            warn(&format!(
+                "Could not update llama-swap ({e}); starting with the installed version."
+            ));
         }
     }
     let swap_bin = cfg.bin_dir.join("llama-swap");
@@ -1187,7 +1297,9 @@ pub async fn cmd_start(cfg: &AppConfig, update: bool) -> Result<()> {
     }
     write_config(cfg)?;
     if port_open(8188) {
-        warn("ComfyUI appears to be running on port 8188 and may use most of the GPU memory. Stop it first if needed.");
+        warn(
+            "ComfyUI appears to be running on port 8188 and may use most of the GPU memory. Stop it first if needed.",
+        );
     }
     gpu_on(cfg);
     let ip = lan_ip(cfg);
@@ -1196,7 +1308,9 @@ pub async fn cmd_start(cfg: &AppConfig, update: bool) -> Result<()> {
         cfg.port, cfg.port
     ));
     if cfg.key_off() || cfg.api_key().is_none() {
-        warn("No API key: anyone on your network can use this server. (Turn the key on with: llm key on)");
+        warn(
+            "No API key: anyone on your network can use this server. (Turn the key on with: llm key on)",
+        );
     } else if let Some(k) = cfg.api_key() {
         println!("    API key: {k}   (other apps send it as: Authorization: Bearer <key>)");
     }
@@ -1214,7 +1328,12 @@ pub async fn cmd_start(cfg: &AppConfig, update: bool) -> Result<()> {
 
     let active = cfg.active_config_path();
     let mut child = tokio::process::Command::new(&swap_bin)
-        .args(["--config", &active.to_string_lossy(), "--listen", &cfg.listen_addr])
+        .args([
+            "--config",
+            &active.to_string_lossy(),
+            "--listen",
+            &cfg.listen_addr,
+        ])
         .kill_on_drop(true)
         .spawn()
         .with_context(|| format!("Failed to launch {}", swap_bin.display()))?;
@@ -1244,9 +1363,15 @@ pub async fn cmd_start(cfg: &AppConfig, update: bool) -> Result<()> {
 
 pub async fn cmd_add(cfg: &AppConfig, name: Option<&str>, vision: bool) -> Result<()> {
     let Some(want) = name else {
-        println!("Models you can add (add --vision to also get the image-reading part, where one exists):");
+        println!(
+            "Models you can add (add --vision to also get the image-reading part, where one exists):"
+        );
         for c in CATALOG {
-            let vis_hint = if c.mmproj.is_empty() { "" } else { " [--vision]" };
+            let vis_hint = if c.mmproj.is_empty() {
+                ""
+            } else {
+                " [--vision]"
+            };
             println!("  {:<19} {:>5} GB  {}{}", c.name, c.gb, c.what, vis_hint);
         }
         println!("Usage: llm add NAME [--vision]");
@@ -1256,10 +1381,20 @@ pub async fn cmd_add(cfg: &AppConfig, name: Option<&str>, vision: bool) -> Resul
     let Some(entry) = CATALOG.iter().find(|c| c.name == want) else {
         bail!("Unknown model '{want}'. See: llm add");
     };
-    let need_gb = entry.gb.split('.').next().and_then(|s| s.parse::<u64>().ok()).unwrap_or(1) + 1;
+    let need_gb = entry
+        .gb
+        .split('.')
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(1)
+        + 1;
     let free = free_gb(&cfg.home_dir);
     if free <= need_gb {
-        bail!("Only {free} GB free on disk; {} needs {} GB. Try: llm cleanup", entry.name, entry.gb);
+        bail!(
+            "Only {free} GB free on disk; {} needs {} GB. Try: llm cleanup",
+            entry.name,
+            entry.gb
+        );
     }
     let avail = avail_ram_gb();
     if avail < entry.ram {
@@ -1267,18 +1402,38 @@ pub async fn cmd_add(cfg: &AppConfig, name: Option<&str>, vision: bool) -> Resul
             "Only {avail} GB of RAM is available right now; {} runs best with {} GB free.",
             entry.name, entry.ram
         ));
-        warn("It will still work, but slower (parts are read from disk). Close big apps before using it.");
+        warn(
+            "It will still work, but slower (parts are read from disk). Close big apps before using it.",
+        );
     }
-    say(&format!("Downloading {} ({} GB) -> {}", entry.file, entry.gb, cfg.models_dir.display()));
-    let model_url = format!("https://huggingface.co/{}/resolve/main/{}", entry.repo, entry.file);
+    say(&format!(
+        "Downloading {} ({} GB) -> {}",
+        entry.file,
+        entry.gb,
+        cfg.models_dir.display()
+    ));
+    let model_url = format!(
+        "https://huggingface.co/{}/resolve/main/{}",
+        entry.repo, entry.file
+    );
     download_resumable(&model_url, &cfg.models_dir.join(entry.file)).await?;
     if use_vision {
         if entry.mmproj.is_empty() {
             bail!("{} has no image-reading part.", entry.name);
         }
-        say(&format!("Downloading the image-reading part ({})", entry.mmproj));
-        let mmp_url = format!("https://huggingface.co/{}/resolve/main/{}", entry.repo, entry.mmproj);
-        download_resumable(&mmp_url, &cfg.models_dir.join(format!("mmproj-{}", entry.file))).await?;
+        say(&format!(
+            "Downloading the image-reading part ({})",
+            entry.mmproj
+        ));
+        let mmp_url = format!(
+            "https://huggingface.co/{}/resolve/main/{}",
+            entry.repo, entry.mmproj
+        );
+        download_resumable(
+            &mmp_url,
+            &cfg.models_dir.join(format!("mmproj-{}", entry.file)),
+        )
+        .await?;
     }
     write_config(cfg)?;
     let id = cfg
@@ -1297,7 +1452,9 @@ pub async fn cmd_add(cfg: &AppConfig, name: Option<&str>, vision: bool) -> Resul
     if !id.is_empty() {
         fs::write(cfg.default_model_path(), format!("{id}\n"))?;
     }
-    say(&format!("Added as '{id}' and set as the default. Restart 'llm start', then try: llm bench"));
+    say(&format!(
+        "Added as '{id}' and set as the default. Restart 'llm start', then try: llm bench"
+    ));
     Ok(())
 }
 
@@ -1320,7 +1477,12 @@ pub fn cmd_status(cfg: &AppConfig) -> Result<()> {
         .args(["-sh", &cfg.llm_home.to_string_lossy()])
         .output()
         .ok()
-        .and_then(|o| String::from_utf8_lossy(&o.stdout).split_whitespace().next().map(|s| s.to_string()))
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .split_whitespace()
+                .next()
+                .map(|s| s.to_string())
+        })
         .unwrap_or_else(|| "0".into());
     println!("llama.cpp:   {lcpp_tag}");
     println!("llama-swap:  {swap_tag}");
@@ -1344,8 +1506,20 @@ pub async fn cmd_diag() -> Result<()> {
     if let Some(arr) = releases.as_array() {
         for r in arr {
             let tag = r.get("tag_name").and_then(|v| v.as_str()).unwrap_or("");
-            let pre = if r.get("prerelease").and_then(|v| v.as_bool()).unwrap_or(false) { "prerelease" } else { "" };
-            let assets = r.get("assets").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+            let pre = if r
+                .get("prerelease")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false)
+            {
+                "prerelease"
+            } else {
+                ""
+            };
+            let assets = r
+                .get("assets")
+                .and_then(|v| v.as_array())
+                .cloned()
+                .unwrap_or_default();
             println!("{tag} {pre} {} assets", assets.len());
             for a in assets {
                 let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -1386,7 +1560,9 @@ fn encode_query_component(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for b in s.bytes() {
         match b {
-            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => out.push(b as char),
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char)
+            }
             b' ' => out.push_str("%20"),
             _ => out.push_str(&format!("%{b:02X}")),
         }
@@ -1421,7 +1597,9 @@ pub async fn search_hf_gguf(query: &str) -> Result<Vec<HfRepo>> {
             .filter_map(Value::as_str)
             .any(|t| {
                 let tl = t.to_ascii_lowercase();
-                tl.contains("vision") || tl.contains("image-text-to-text") || tl.contains("multimodal")
+                tl.contains("vision")
+                    || tl.contains("image-text-to-text")
+                    || tl.contains("multimodal")
             });
         repos.push(HfRepo {
             id: id.to_string(),
@@ -1476,7 +1654,11 @@ pub fn parse_hf_repo_files(repo_id: &str, entries: &[Value]) -> HfRepoFiles {
             5
         }
     };
-    ggufs.sort_by(|a, b| quant_rank(&a.path).cmp(&quant_rank(&b.path)).then(a.path.cmp(&b.path)));
+    ggufs.sort_by(|a, b| {
+        quant_rank(&a.path)
+            .cmp(&quant_rank(&b.path))
+            .then(a.path.cmp(&b.path))
+    });
 
     let mmproj_rank = |p: &str| -> u8 {
         let l = p.to_ascii_lowercase();
@@ -1492,7 +1674,11 @@ pub fn parse_hf_repo_files(repo_id: &str, entries: &[Value]) -> HfRepoFiles {
             4
         }
     };
-    mmprojs.sort_by(|a, b| mmproj_rank(&a.path).cmp(&mmproj_rank(&b.path)).then(a.path.cmp(&b.path)));
+    mmprojs.sort_by(|a, b| {
+        mmproj_rank(&a.path)
+            .cmp(&mmproj_rank(&b.path))
+            .then(a.path.cmp(&b.path))
+    });
 
     HfRepoFiles {
         repo_id: repo_id.to_string(),
@@ -1509,7 +1695,10 @@ pub async fn fetch_hf_repo_files(repo_id: &str) -> Result<HfRepoFiles> {
         return Err(err);
     }
     if !resp.status().is_success() {
-        bail!("Hugging Face repo '{repo_id}' returned HTTP {}", resp.status());
+        bail!(
+            "Hugging Face repo '{repo_id}' returned HTTP {}",
+            resp.status()
+        );
     }
     let entries: Vec<Value> = resp.json().await?;
     Ok(parse_hf_repo_files(repo_id, &entries))
@@ -1524,20 +1713,26 @@ pub async fn download_hf_model_progress(
 ) -> Result<String> {
     let fname = gguf_path.rsplit('/').next().unwrap_or(gguf_path);
     let url = format!("https://huggingface.co/{repo_id}/resolve/main/{gguf_path}");
-    let _ = tx.send(ProgressMsg::Log(format!("Downloading {repo_id}/{gguf_path}")));
+    let _ = tx.send(ProgressMsg::Log(format!(
+        "Downloading {repo_id}/{gguf_path}"
+    )));
     download_resumable_progress(&url, &cfg.models_dir.join(fname), tx).await?;
 
     let mut note = String::new();
     if let Some(mmp) = mmproj_path {
         let mmp_url = format!("https://huggingface.co/{repo_id}/resolve/main/{mmp}");
         let mmp_dest = cfg.models_dir.join(format!("mmproj-{fname}"));
-        let _ = tx.send(ProgressMsg::Log(format!("Auto-downloading vision projector {mmp}")));
+        let _ = tx.send(ProgressMsg::Log(format!(
+            "Auto-downloading vision projector {mmp}"
+        )));
         download_resumable_progress(&mmp_url, &mmp_dest, tx).await?;
         note = " (+ vision mmproj)".into();
     }
 
     write_config(cfg)?;
-    Ok(format!("Downloaded {fname}{note}. Ready in Installed models."))
+    Ok(format!(
+        "Downloaded {fname}{note}. Ready in Installed models."
+    ))
 }
 
 #[cfg(test)]
@@ -1591,7 +1786,9 @@ mod tests {
         let hf_addr = hf_srv.local_addr().unwrap();
         let hf_url = format!("http://{hf_addr}");
         // SAFETY: test-only env var for the mock HF endpoint; no concurrent readers in this test.
-        unsafe { std::env::set_var("LLM_TEST_HF", &hf_url); }
+        unsafe {
+            std::env::set_var("LLM_TEST_HF", &hf_url);
+        }
 
         let hf_saw_auth = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let hf_saw_auth_c = hf_saw_auth.clone();
@@ -1610,15 +1807,34 @@ mod tests {
             }
         });
 
-        let resp = send_with_hf_auth(&format!("{hf_url}/resolve/main/model.gguf"), None, Some("hf_secret_test"))
-            .await
-            .unwrap();
+        let resp = send_with_hf_auth(
+            &format!("{hf_url}/resolve/main/model.gguf"),
+            None,
+            Some("hf_secret_test"),
+        )
+        .await
+        .unwrap();
         assert_eq!(resp.status().as_u16(), 200);
         assert!(hf_saw_auth.load(std::sync::atomic::Ordering::SeqCst));
         assert!(!cdn_saw_auth.load(std::sync::atomic::Ordering::SeqCst));
 
-        assert!(hf_http_error(401, "https://huggingface.co/x").unwrap().to_string().contains("llm hf login"));
-        assert!(hf_http_error(403, "https://huggingface.co/x").unwrap().to_string().contains("license"));
-        assert!(hf_http_error(429, "https://huggingface.co/x").unwrap().to_string().contains("rate limits"));
+        assert!(
+            hf_http_error(401, "https://huggingface.co/x")
+                .unwrap()
+                .to_string()
+                .contains("llm hf login")
+        );
+        assert!(
+            hf_http_error(403, "https://huggingface.co/x")
+                .unwrap()
+                .to_string()
+                .contains("license")
+        );
+        assert!(
+            hf_http_error(429, "https://huggingface.co/x")
+                .unwrap()
+                .to_string()
+                .contains("rate limits")
+        );
     }
 }

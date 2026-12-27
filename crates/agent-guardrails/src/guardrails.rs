@@ -49,12 +49,17 @@ impl Guardrails {
     /// Apply environment variable overrides on top of existing guardrails, defaulting `allowed_hosts` to `site`'s host when empty.
     pub fn apply_env(&mut self, site: &str) {
         let env_bool = |k: &str| -> Option<bool> {
-            std::env::var(k)
-                .ok()
-                .map(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes" | "on"))
+            std::env::var(k).ok().map(|v| {
+                matches!(
+                    v.trim().to_ascii_lowercase().as_str(),
+                    "1" | "true" | "yes" | "on"
+                )
+            })
         };
         let env_u64 = |k: &str| -> Option<u64> {
-            std::env::var(k).ok().and_then(|v| v.trim().parse::<u64>().ok())
+            std::env::var(k)
+                .ok()
+                .and_then(|v| v.trim().parse::<u64>().ok())
         };
         let env_csv = |k: &str| -> Option<Vec<String>> {
             std::env::var(k).ok().map(|v| {
@@ -194,7 +199,11 @@ impl SpendTracker {
     }
 
     pub fn day_spent_sats(&self) -> u64 {
-        self.persisted.days.get(&Self::today_utc()).copied().unwrap_or(0)
+        self.persisted
+            .days
+            .get(&Self::today_utc())
+            .copied()
+            .unwrap_or(0)
     }
 
     /// Reload daily spend from disk so concurrent CLI calls share the daily cap.
@@ -221,7 +230,8 @@ impl SpendTracker {
         }
         if let Some(m) = mint {
             let norm = normalize_mint(m);
-            if g.allowed_mints.is_empty() || !g.allowed_mints.iter().any(|allowed| allowed == &norm) {
+            if g.allowed_mints.is_empty() || !g.allowed_mints.iter().any(|allowed| allowed == &norm)
+            {
                 return Err("skipped_mint");
             }
         }

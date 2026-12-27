@@ -81,6 +81,9 @@ pub enum AppEvent {
     Agent(AgentEvent),
 
     // Hugging Face OAuth (Settings tab)
-    HfDeviceCode { code: String, uri: String },
+    HfDeviceCode {
+        code: String,
+        uri: String,
+    },
     HfAuthDone(Result<String, String>),
 }

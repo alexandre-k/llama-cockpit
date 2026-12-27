@@ -4,9 +4,9 @@
 
 use crate::api::{ApiClient, ApiError, RunStats, StreamEvent};
 use crate::config::InstalledModelRow;
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -296,7 +296,10 @@ pub fn sanitize_mercari_answer(
             let trimmed = tok.trim_end();
             let ws = &tok[trimmed.len()..];
             let clean = trimmed.trim_matches(|c: char| {
-                matches!(c, '"' | '\'' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | '.' | ';')
+                matches!(
+                    c,
+                    '"' | '\'' | '(' | ')' | '[' | ']' | '<' | '>' | ',' | '.' | ';'
+                )
             });
             if clean.starts_with("http://") || clean.starts_with("https://") {
                 if allowed_urls.iter().any(|u| *u == clean) {
@@ -402,8 +405,14 @@ impl McpStdioClient {
                     bin.display()
                 )
             })?;
-        let stdin = child.stdin.take().ok_or_else(|| anyhow!("missing mercari-mcp stdin"))?;
-        let stdout = child.stdout.take().ok_or_else(|| anyhow!("missing mercari-mcp stdout"))?;
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| anyhow!("missing mercari-mcp stdin"))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| anyhow!("missing mercari-mcp stdout"))?;
         let mut client = Self {
             _child: child,
             stdin,
@@ -517,7 +526,11 @@ pub async fn list_mercari_tools() -> Result<Vec<crate::agent::Tool>> {
     let raw_tools = mcp.list_tools().await?;
     let mut out = Vec::new();
     for t in raw_tools {
-        let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let name = t
+            .get("name")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
         if name.is_empty() {
             continue;
         }
@@ -544,7 +557,10 @@ pub async fn list_mercari_tools() -> Result<Vec<crate::agent::Tool>> {
 }
 
 /// Call a tool on the local `mercari-mcp` stdio server for the Agent tab.
-pub async fn call_mercari_tool_for_agent(name: &str, args_json: &str) -> Result<crate::agent::Reply> {
+pub async fn call_mercari_tool_for_agent(
+    name: &str,
+    args_json: &str,
+) -> Result<crate::agent::Reply> {
     let args: Value = if args_json.trim().is_empty() {
         json!({})
     } else {
@@ -583,7 +599,10 @@ pub async fn run_mercari_chat_search(
         on_ev(StreamEvent::ReasoningDelta(format!("{msg}\n")));
     };
 
-    push_trace(&format!("[1] Parsing criteria with {model}..."), &mut on_event);
+    push_trace(
+        &format!("[1] Parsing criteria with {model}..."),
+        &mut on_event,
+    );
     on_event(StreamEvent::Status(format!(
         "using {model} to parse Mercari criteria..."
     )));
@@ -644,7 +663,9 @@ pub async fn run_mercari_chat_search(
     let mut discovered_models: Vec<String> = Vec::new();
     if items.is_empty() {
         push_trace(
-            &format!("[3] 0 listings for \"{kw}\" — falling back to web search for the full request..."),
+            &format!(
+                "[3] 0 listings for \"{kw}\" — falling back to web search for the full request..."
+            ),
             &mut on_event,
         );
         on_event(StreamEvent::Status(
@@ -673,14 +694,23 @@ pub async fn run_mercari_chat_search(
             }
             Err(_) => criteria.to_string(),
         };
-        push_trace(&format!("[4] Web search query: \"{web_query}\""), &mut on_event);
+        push_trace(
+            &format!("[4] Web search query: \"{web_query}\""),
+            &mut on_event,
+        );
 
         let snippets = web_search_snippets(&web_query, 6).await;
         let snippet_text = if snippets.is_empty() {
-            push_trace("[5] Web search returned no snippets; asking model for candidate models directly.", &mut on_event);
+            push_trace(
+                "[5] Web search returned no snippets; asking model for candidate models directly.",
+                &mut on_event,
+            );
             "(no web snippets available)".to_string()
         } else {
-            push_trace(&format!("[5] Found {} web results:", snippets.len()), &mut on_event);
+            push_trace(
+                &format!("[5] Found {} web results:", snippets.len()),
+                &mut on_event,
+            );
             let mut s = String::new();
             for (i, (t, sn)) in snippets.iter().enumerate() {
                 push_trace(&format!("    {}. {} — {}", i + 1, t, sn), &mut on_event);
@@ -710,7 +740,10 @@ pub async fn run_mercari_chat_search(
 
         if !discovered_models.is_empty() {
             push_trace(
-                &format!("[6] Candidate models to search on Mercari: {}", discovered_models.join(", ")),
+                &format!(
+                    "[6] Candidate models to search on Mercari: {}",
+                    discovered_models.join(", ")
+                ),
                 &mut on_event,
             );
             let mut seen_ids = HashSet::new();
@@ -735,7 +768,11 @@ pub async fn run_mercari_chat_search(
                         &mut on_event,
                     );
                     for it in found {
-                        let id = it.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                        let id = it
+                            .get("id")
+                            .and_then(|v| v.as_str())
+                            .unwrap_or("")
+                            .to_string();
                         if !id.is_empty() && seen_ids.insert(id) {
                             items.push(it);
                         }
@@ -752,7 +789,10 @@ pub async fn run_mercari_chat_search(
         let tried = if discovered_models.is_empty() {
             format!("\"{kw}\"")
         } else {
-            format!("\"{kw}\" and web-discovered models ({})", discovered_models.join(", "))
+            format!(
+                "\"{kw}\" and web-discovered models ({})",
+                discovered_models.join(", ")
+            )
         };
         let msg = format!(
             "No on-sale listings found on jp.mercari.com for {tried} (searched via mercari-mcp using {model}). Try broadening your criteria."
@@ -774,7 +814,10 @@ pub async fn run_mercari_chat_search(
 
     // Guardrail: enforce price_max if specified, and filter out obvious cases/films/junk
     // unless the user explicitly asked for them.
-    let price_max_cap = search_args.get("price_max").and_then(|v| v.as_u64()).filter(|&p| p > 0);
+    let price_max_cap = search_args
+        .get("price_max")
+        .and_then(|v| v.as_u64())
+        .filter(|&p| p > 0);
     let crit_low = criteria.to_ascii_lowercase();
     let wants_acc = crit_low.contains("case")
         || crit_low.contains("junk")
@@ -792,7 +835,15 @@ pub async fn run_mercari_chat_search(
         }
     }
     if !wants_acc {
-        const ACC_WORDS: &[&str] = &["ケース", "カバー", "フィルム", "保護ガラス", "空箱", "箱のみ", "ジャンク"];
+        const ACC_WORDS: &[&str] = &[
+            "ケース",
+            "カバー",
+            "フィルム",
+            "保護ガラス",
+            "空箱",
+            "箱のみ",
+            "ジャンク",
+        ];
         let non_acc: Vec<Value> = items
             .iter()
             .filter(|it| {
@@ -861,22 +912,27 @@ pub async fn run_mercari_chat_search(
     }
 
     // Download thumbnail images in parallel for the TUI overview & zoom modal
-    let photo_urls: Vec<String> = enriched.iter().map(|(_, _, _, _, _, photo, _)| photo.clone()).collect();
+    let photo_urls: Vec<String> = enriched
+        .iter()
+        .map(|(_, _, _, _, _, photo, _)| photo.clone())
+        .collect();
     let img_results = fetch_mercari_images_for_urls(&photo_urls).await;
 
     let cards: Vec<MercariProductCard> = enriched
         .iter()
         .zip(img_results.into_iter())
-        .map(|((id, name, price, cond, url, photo, desc), image_bytes)| MercariProductCard {
-            id: id.clone(),
-            name: name.clone(),
-            price: *price,
-            condition: cond.clone(),
-            url: url.clone(),
-            photo_url: photo.clone(),
-            description: desc.clone(),
-            image_bytes,
-        })
+        .map(
+            |((id, name, price, cond, url, photo, desc), image_bytes)| MercariProductCard {
+                id: id.clone(),
+                name: name.clone(),
+                price: *price,
+                condition: cond.clone(),
+                url: url.clone(),
+                photo_url: photo.clone(),
+                description: desc.clone(),
+                image_bytes,
+            },
+        )
         .collect();
     on_cards(cards);
 
@@ -922,8 +978,14 @@ pub async fn run_mercari_chat_search(
         .stream_chat_with_events(eval_body, |ev| on_event(ev))
         .await?;
 
-    let allowed_urls: Vec<&str> = enriched.iter().map(|(_, _, _, _, url, _, _)| url.as_str()).collect();
-    let allowed_ids: Vec<&str> = enriched.iter().map(|(id, _, _, _, _, _, _)| id.as_str()).collect();
+    let allowed_urls: Vec<&str> = enriched
+        .iter()
+        .map(|(_, _, _, _, url, _, _)| url.as_str())
+        .collect();
+    let allowed_ids: Vec<&str> = enriched
+        .iter()
+        .map(|(id, _, _, _, _, _, _)| id.as_str())
+        .collect();
     let mut answer = sanitize_mercari_answer(&raw_answer, &allowed_urls, &allowed_ids);
 
     let full_reasoning = if eval_reasoning.trim().is_empty() {
@@ -944,7 +1006,11 @@ pub async fn run_mercari_chat_search(
             price,
             cond,
             url,
-            if photo.is_empty() { "(none)" } else { photo.as_str() }
+            if photo.is_empty() {
+                "(none)"
+            } else {
+                photo.as_str()
+            }
         ));
     }
     on_event(StreamEvent::ContentDelta(verified_block.clone()));
@@ -1002,7 +1068,8 @@ mod tests {
 
     #[test]
     fn test_parse_mercari_search_params_with_fences_and_fallback() {
-        let raw = "```json\n{\"keyword\": \"Pixel 10 white\", \"item_condition_id\": [1, 2, 3]}\n```";
+        let raw =
+            "```json\n{\"keyword\": \"Pixel 10 white\", \"item_condition_id\": [1, 2, 3]}\n```";
         let parsed = parse_mercari_search_params(raw, "fallback");
         assert_eq!(parsed["keyword"], "Pixel 10 white");
         assert_eq!(parsed["status"], json!(["on_sale"]));
@@ -1024,7 +1091,8 @@ mod tests {
         assert_eq!(snippets[0].0, "Best Snapdragon Phones Under 60000 JPY");
         assert!(snippets[0].1.contains("POCO F6"));
 
-        let models = parse_model_candidates_json("```json\n[\"POCO F6\", \"Nothing Phone (2a) Plus\"]\n```");
+        let models =
+            parse_model_candidates_json("```json\n[\"POCO F6\", \"Nothing Phone (2a) Plus\"]\n```");
         assert_eq!(models, vec!["POCO F6", "Nothing Phone (2a) Plus"]);
     }
 

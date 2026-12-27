@@ -1,7 +1,7 @@
-use crate::api::{format_summary, ApiClient, ApiError, RunStats};
+use crate::api::{ApiClient, ApiError, RunStats, format_summary};
 use crate::memory;
 use anyhow::Result;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::io::{self, Write};
 
 pub async fn cmd_chat(api: &ApiClient, model_arg: Option<&str>, fast_flag: bool) -> Result<()> {
@@ -68,7 +68,12 @@ pub async fn cmd_chat(api: &ApiClient, model_arg: Option<&str>, fast_flag: bool)
                         println!("(no memories stored yet)");
                     } else {
                         for r in rows {
-                            println!("#{} [{}]: {}", r.id, r.embed_model.as_deref().unwrap_or("fts"), r.content);
+                            println!(
+                                "#{} [{}]: {}",
+                                r.id,
+                                r.embed_model.as_deref().unwrap_or("fts"),
+                                r.content
+                            );
                         }
                     }
                 } else {
@@ -92,7 +97,10 @@ pub async fn cmd_chat(api: &ApiClient, model_arg: Option<&str>, fast_flag: bool)
                     println!(
                         "(saved memory #{}{})",
                         saved.id,
-                        saved.embedded_with.map(|m| format!(", embedded with {m}")).unwrap_or_default()
+                        saved
+                            .embedded_with
+                            .map(|m| format!(", embedded with {m}"))
+                            .unwrap_or_default()
                     );
                 }
                 continue;
@@ -117,7 +125,11 @@ pub async fn cmd_chat(api: &ApiClient, model_arg: Option<&str>, fast_flag: bool)
 
         let recalled = memory::recall(api, q, 5).await.unwrap_or_default();
         msgs.push(json!({"role": "user", "content": q}));
-        let m_id = if fast { format!("{model}:fast") } else { model.clone() };
+        let m_id = if fast {
+            format!("{model}:fast")
+        } else {
+            model.clone()
+        };
         let mut req_msgs = Vec::with_capacity(msgs.len() + 1);
         if let Some(sys) = memory::format_recall_system_prompt(&recalled) {
             req_msgs.push(json!({"role": "system", "content": sys}));

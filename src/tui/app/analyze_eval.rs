@@ -11,10 +11,10 @@ impl App {
             return;
         }
         let lang = self.analyze_ocr.a_lang.value().trim().to_string();
-        let model_opt = Some(self.analyze_ocr.a_model.value().trim().to_string())
-            .filter(|s| !s.is_empty());
-        let host_opt = Some(self.analyze_ocr.a_host.value().trim().to_string())
-            .filter(|s| !s.is_empty());
+        let model_opt =
+            Some(self.analyze_ocr.a_model.value().trim().to_string()).filter(|s| !s.is_empty());
+        let host_opt =
+            Some(self.analyze_ocr.a_host.value().trim().to_string()).filter(|s| !s.is_empty());
         let fast = self.analyze_ocr.a_fast;
         let api = ApiClient::new(&self.cfg, host_opt.as_deref());
 
@@ -39,7 +39,11 @@ impl App {
             let res = analyze::run_analyze_streaming(
                 &api,
                 &source,
-                if lang.is_empty() { "the same language as the article" } else { &lang },
+                if lang.is_empty() {
+                    "the same language as the article"
+                } else {
+                    &lang
+                },
                 fast,
                 model_opt.as_deref(),
                 atx,
@@ -62,10 +66,10 @@ impl App {
         }
         let mode = OCR_MODES[self.analyze_ocr.o_mode_idx % OCR_MODES.len()].to_string();
         let split = self.analyze_ocr.o_split.value().trim().to_string();
-        let crop = Some(self.analyze_ocr.o_crop.value().trim().to_string())
-            .filter(|s| !s.is_empty());
-        let model = Some(self.analyze_ocr.o_model.value().trim().to_string())
-            .filter(|s| !s.is_empty());
+        let crop =
+            Some(self.analyze_ocr.o_crop.value().trim().to_string()).filter(|s| !s.is_empty());
+        let model =
+            Some(self.analyze_ocr.o_model.value().trim().to_string()).filter(|s| !s.is_empty());
         let max_tokens = self
             .analyze_ocr
             .o_max_tokens
@@ -73,8 +77,8 @@ impl App {
             .trim()
             .parse::<u64>()
             .unwrap_or(4096);
-        let out_opt = Some(self.analyze_ocr.o_out.value().trim().to_string())
-            .filter(|s| !s.is_empty());
+        let out_opt =
+            Some(self.analyze_ocr.o_out.value().trim().to_string()).filter(|s| !s.is_empty());
 
         self.analyze_ocr.o_running = true;
         self.analyze_ocr.o_status = "preparing image...".into();
@@ -200,7 +204,10 @@ impl App {
     /// Run a step of the agent. One at a time, and its last event ends it.
     pub(super) fn handle_logs_key(&mut self, key: KeyEvent) {
         match key.code {
-            KeyCode::Char('w') => { self.logs.sub_view = LogsSubView::Watch; return; }
+            KeyCode::Char('w') => {
+                self.logs.sub_view = LogsSubView::Watch;
+                return;
+            }
             KeyCode::Char('e') => {
                 self.logs.sub_view = LogsSubView::Errors;
                 self.spawn_errors_refresh();
@@ -229,7 +236,9 @@ impl App {
                     if let Some(entry) = self.logs.watch_entries.get(self.logs.watch_selected) {
                         if let Some(rid) = entry.request_id {
                             self.logs.sub_view = LogsSubView::History;
-                            if let Some(pos) = self.logs.conversations.iter().position(|c| c.id == rid) {
+                            if let Some(pos) =
+                                self.logs.conversations.iter().position(|c| c.id == rid)
+                            {
                                 self.logs.conv_selected = pos;
                                 let raw = self.logs.conversations[pos].raw.clone();
                                 self.spawn_conversation_detail(raw);
@@ -288,8 +297,8 @@ impl App {
                     if self.logs.detail_focus {
                         self.logs.detail_scroll = self.logs.detail_scroll.saturating_add(2);
                     } else if !self.logs.conversations.is_empty() {
-                        let next = (self.logs.conv_selected + 1)
-                            .min(self.logs.conversations.len() - 1);
+                        let next =
+                            (self.logs.conv_selected + 1).min(self.logs.conversations.len() - 1);
                         if next != self.logs.conv_selected {
                             self.logs.conv_selected = next;
                             let raw = self.logs.conversations[next].raw.clone();
@@ -316,8 +325,14 @@ impl App {
 
     pub(super) fn handle_analyze_ocr_key(&mut self, key: KeyEvent) {
         match key.code {
-            KeyCode::Char('a') => { self.analyze_ocr.sub_view = AnalyzeOcrSubView::Analyze; return; }
-            KeyCode::Char('o') => { self.analyze_ocr.sub_view = AnalyzeOcrSubView::Ocr; return; }
+            KeyCode::Char('a') => {
+                self.analyze_ocr.sub_view = AnalyzeOcrSubView::Analyze;
+                return;
+            }
+            KeyCode::Char('o') => {
+                self.analyze_ocr.sub_view = AnalyzeOcrSubView::Ocr;
+                return;
+            }
             KeyCode::Esc => {
                 match self.analyze_ocr.sub_view {
                     AnalyzeOcrSubView::Analyze => {
@@ -346,17 +361,27 @@ impl App {
                     self.analyze_ocr.a_field = (self.analyze_ocr.a_field + 1) % 7;
                 }
                 KeyCode::Up | KeyCode::Char('k') => {
-                    self.analyze_ocr.a_field = if self.analyze_ocr.a_field == 0 { 6 } else { self.analyze_ocr.a_field - 1 };
+                    self.analyze_ocr.a_field = if self.analyze_ocr.a_field == 0 {
+                        6
+                    } else {
+                        self.analyze_ocr.a_field - 1
+                    };
                 }
-                KeyCode::Char('J') => self.analyze_ocr.a_scroll = self.analyze_ocr.a_scroll.saturating_add(2),
-                KeyCode::Char('K') => self.analyze_ocr.a_scroll = self.analyze_ocr.a_scroll.saturating_sub(2),
+                KeyCode::Char('J') => {
+                    self.analyze_ocr.a_scroll = self.analyze_ocr.a_scroll.saturating_add(2)
+                }
+                KeyCode::Char('K') => {
+                    self.analyze_ocr.a_scroll = self.analyze_ocr.a_scroll.saturating_sub(2)
+                }
                 KeyCode::Char('R') => self.start_analyze(),
                 KeyCode::Char('m') => self.open_model_picker(ModelPickerTarget::AnalyzeModel),
                 KeyCode::Char(' ') => match self.analyze_ocr.a_field {
                     1 => {
                         let cur = self.analyze_ocr.a_lang.value();
                         let idx = LANG_PRESETS.iter().position(|&p| p == cur).unwrap_or(0);
-                        self.analyze_ocr.a_lang.set_value(LANG_PRESETS[(idx + 1) % LANG_PRESETS.len()]);
+                        self.analyze_ocr
+                            .a_lang
+                            .set_value(LANG_PRESETS[(idx + 1) % LANG_PRESETS.len()]);
                     }
                     3 => self.analyze_ocr.a_fast = !self.analyze_ocr.a_fast,
                     4 => self.analyze_ocr.a_show_thinking = !self.analyze_ocr.a_show_thinking,
@@ -376,20 +401,32 @@ impl App {
                     self.analyze_ocr.o_field = (self.analyze_ocr.o_field + 1) % 8;
                 }
                 KeyCode::Up | KeyCode::Char('k') => {
-                    self.analyze_ocr.o_field = if self.analyze_ocr.o_field == 0 { 7 } else { self.analyze_ocr.o_field - 1 };
+                    self.analyze_ocr.o_field = if self.analyze_ocr.o_field == 0 {
+                        7
+                    } else {
+                        self.analyze_ocr.o_field - 1
+                    };
                 }
-                KeyCode::Char('J') => self.analyze_ocr.o_scroll = self.analyze_ocr.o_scroll.saturating_add(2),
-                KeyCode::Char('K') => self.analyze_ocr.o_scroll = self.analyze_ocr.o_scroll.saturating_sub(2),
+                KeyCode::Char('J') => {
+                    self.analyze_ocr.o_scroll = self.analyze_ocr.o_scroll.saturating_add(2)
+                }
+                KeyCode::Char('K') => {
+                    self.analyze_ocr.o_scroll = self.analyze_ocr.o_scroll.saturating_sub(2)
+                }
                 KeyCode::Char('R') => self.start_ocr(),
                 KeyCode::Char('m') => self.open_model_picker(ModelPickerTarget::OcrModel),
                 KeyCode::Char(' ') => {
                     if self.analyze_ocr.o_field == 1 {
-                        self.analyze_ocr.o_mode_idx = (self.analyze_ocr.o_mode_idx + 1) % OCR_MODES.len();
+                        self.analyze_ocr.o_mode_idx =
+                            (self.analyze_ocr.o_mode_idx + 1) % OCR_MODES.len();
                     }
                 }
                 KeyCode::Enter | KeyCode::Char('i') => match self.analyze_ocr.o_field {
                     0 | 2 | 3 | 4 | 5 | 6 => self.mode = InputMode::Editing,
-                    1 => self.analyze_ocr.o_mode_idx = (self.analyze_ocr.o_mode_idx + 1) % OCR_MODES.len(),
+                    1 => {
+                        self.analyze_ocr.o_mode_idx =
+                            (self.analyze_ocr.o_mode_idx + 1) % OCR_MODES.len()
+                    }
                     7 => self.start_ocr(),
                     _ => {}
                 },
@@ -400,8 +437,14 @@ impl App {
 
     pub(super) fn handle_bench_eval_key(&mut self, key: KeyEvent) {
         match key.code {
-            KeyCode::Char('b') => { self.bench_eval.sub_view = BenchEvalSubView::Bench; return; }
-            KeyCode::Char('e') => { self.bench_eval.sub_view = BenchEvalSubView::Eval; return; }
+            KeyCode::Char('b') => {
+                self.bench_eval.sub_view = BenchEvalSubView::Bench;
+                return;
+            }
+            KeyCode::Char('e') => {
+                self.bench_eval.sub_view = BenchEvalSubView::Eval;
+                return;
+            }
             _ => {}
         }
 
@@ -453,13 +496,16 @@ impl App {
                     }
                     KeyCode::Char('J') => self.open_model_picker(ModelPickerTarget::EvalJudge),
                     KeyCode::Char('f') => self.bench_eval.eval_fast = !self.bench_eval.eval_fast,
-                    KeyCode::Char('N') => self.bench_eval.eval_no_run = !self.bench_eval.eval_no_run,
+                    KeyCode::Char('N') => {
+                        self.bench_eval.eval_no_run = !self.bench_eval.eval_no_run
+                    }
                     KeyCode::Char('S') => self.bench_eval.eval_step = !self.bench_eval.eval_step,
                     KeyCode::Char('v') => {
                         self.bench_eval.eval_config_section =
                             (self.bench_eval.eval_config_section + 1) % 3;
                     }
-                    KeyCode::Left | KeyCode::Char('h') => match self.bench_eval.eval_config_section {
+                    KeyCode::Left | KeyCode::Char('h') => match self.bench_eval.eval_config_section
+                    {
                         1 => {
                             self.bench_eval.eval_model_cursor =
                                 self.bench_eval.eval_model_cursor.saturating_sub(1);
@@ -470,25 +516,33 @@ impl App {
                         }
                         _ => {}
                     },
-                    KeyCode::Right | KeyCode::Char('l') => match self.bench_eval.eval_config_section {
-                        1 => {
-                            if !self.models.installed.is_empty() {
-                                self.bench_eval.eval_model_cursor =
-                                    (self.bench_eval.eval_model_cursor + 1)
-                                        .min(self.models.installed.len() - 1);
+                    KeyCode::Right | KeyCode::Char('l') => {
+                        match self.bench_eval.eval_config_section {
+                            1 => {
+                                if !self.models.installed.is_empty() {
+                                    self.bench_eval.eval_model_cursor =
+                                        (self.bench_eval.eval_model_cursor + 1)
+                                            .min(self.models.installed.len() - 1);
+                                }
                             }
+                            2 => {
+                                self.bench_eval.eval_pair_cursor =
+                                    (self.bench_eval.eval_pair_cursor + 1)
+                                        .min(DEFAULT_PAIRS.len() - 1);
+                            }
+                            _ => {}
                         }
-                        2 => {
-                            self.bench_eval.eval_pair_cursor =
-                                (self.bench_eval.eval_pair_cursor + 1).min(DEFAULT_PAIRS.len() - 1);
-                        }
-                        _ => {}
-                    },
+                    }
                     KeyCode::Char(' ') => match self.bench_eval.eval_config_section {
                         1 => {
-                            if let Some(m) = self.models.installed.get(self.bench_eval.eval_model_cursor) {
-                                if let Some(pos) =
-                                    self.bench_eval.eval_selected_models.iter().position(|x| x == &m.id)
+                            if let Some(m) =
+                                self.models.installed.get(self.bench_eval.eval_model_cursor)
+                            {
+                                if let Some(pos) = self
+                                    .bench_eval
+                                    .eval_selected_models
+                                    .iter()
+                                    .position(|x| x == &m.id)
                                 {
                                     self.bench_eval.eval_selected_models.remove(pos);
                                 } else {
@@ -497,7 +551,11 @@ impl App {
                             }
                         }
                         2 => {
-                            if let Some(b) = self.bench_eval.eval_pairs.get_mut(self.bench_eval.eval_pair_cursor) {
+                            if let Some(b) = self
+                                .bench_eval
+                                .eval_pairs
+                                .get_mut(self.bench_eval.eval_pair_cursor)
+                            {
                                 *b = !*b;
                             }
                         }
@@ -514,5 +572,4 @@ impl App {
             }
         }
     }
-
 }

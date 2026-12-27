@@ -14,19 +14,16 @@ use mcp_open_access::core::{
 use mcp_open_access::protocols::cashu::{CashuPaymentRequest, CashuTokenV4, Nut10Lock};
 use mcp_open_access::protocols::l402::Macaroon;
 use mcp_open_access::protocols::x402::{
-    HEADER_PAYMENT_REQUIRED, X402Accept, X402PaymentRequired, X402Resource,
-    X402SettlementResponse,
+    HEADER_PAYMENT_REQUIRED, X402Accept, X402PaymentRequired, X402Resource, X402SettlementResponse,
 };
 use serde_json::json;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use crate::client::{
-    InitialOutcome, Pay402Config, Pay402Session, ParsedReceipt, PolicyVerdict, detect_shared_invoice,
-    parse_receipt_or_error,
+    InitialOutcome, ParsedReceipt, Pay402Config, Pay402Session, PolicyVerdict,
+    detect_shared_invoice, parse_receipt_or_error,
 };
-use crate::wallets::{
-    ConfigurableCashuWallet, ConfigurableX402Signer, MockLightningWallet,
-};
+use crate::wallets::{ConfigurableCashuWallet, ConfigurableX402Signer, MockLightningWallet};
 
 const TEST_PREIMAGE: [u8; 32] = [0x42; 32];
 
@@ -36,7 +33,11 @@ fn now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn build_bound_bolt11(snapshot: &RequestSnapshot, sats: u64, ttl_secs: u64) -> (String, String, String) {
+fn build_bound_bolt11(
+    snapshot: &RequestSnapshot,
+    sats: u64,
+    ttl_secs: u64,
+) -> (String, String, String) {
     let key = SecretKey::from_slice(&[0x19; 32]).expect("valid key");
     let secp = Secp256k1::new();
     let dh = sha256::Hash::from_byte_array(snapshot.http1_description_hash());
@@ -102,7 +103,11 @@ fn simultaneous_402_challenges_and_shared_invoice() {
     let x402_b64 = B64_STD.encode(serde_json::to_vec(&x402_req).unwrap());
 
     let mac = Macaroon::mint(b"test-root-key", "id-1", Some(url.into()), vec![]);
-    let l402_hdr = format!("L402 macaroon=\"{}\", invoice=\"{}\"", mac.to_base64(), bolt11);
+    let l402_hdr = format!(
+        "L402 macaroon=\"{}\", invoice=\"{}\"",
+        mac.to_base64(),
+        bolt11
+    );
     let mpp_hdr = build_mpp_www_authenticate(&bolt11, 25, exp);
 
     let cashu_req = CashuPaymentRequest {
@@ -154,10 +159,23 @@ fn simultaneous_402_challenges_and_shared_invoice() {
         .collect();
     let shared = detect_shared_invoice(&inspected);
     assert!(shared.is_shared);
-    assert_eq!(shared.payment_hash_hex.as_deref(), Some(pay_hash_hex.as_str()));
+    assert_eq!(
+        shared.payment_hash_hex.as_deref(),
+        Some(pay_hash_hex.as_str())
+    );
     assert!(shared.protocols_sharing.iter().any(|p| p == "x402:lnbtc"));
-    assert!(shared.protocols_sharing.iter().any(|p| p == "l402:lightning"));
-    assert!(shared.protocols_sharing.iter().any(|p| p == "mpp:lightning"));
+    assert!(
+        shared
+            .protocols_sharing
+            .iter()
+            .any(|p| p == "l402:lightning")
+    );
+    assert!(
+        shared
+            .protocols_sharing
+            .iter()
+            .any(|p| p == "mpp:lightning")
+    );
     drop(session);
 }
 
@@ -292,7 +310,10 @@ async fn end_to_end_402_pay_retry_with_receipt_and_idempotency() {
         other => panic!("expected 402, got {other:?}"),
     };
     assert_eq!(challenges.len(), 1);
-    assert!(matches!(challenges[0].verdict, PolicyVerdict::Allowed { .. }));
+    assert!(matches!(
+        challenges[0].verdict,
+        PolicyVerdict::Allowed { .. }
+    ));
 
     let retry = session
         .execute_and_retry(&challenges[0], &snap, None)
@@ -324,7 +345,10 @@ async fn end_to_end_cashu_402_pay_retry() {
             let req_text = String::from_utf8_lossy(&buf[..n]).to_string();
             let lower = req_text.to_ascii_lowercase();
 
-            if let Some(line) = req_text.lines().find(|l| l.to_ascii_lowercase().starts_with("x-cashu:")) {
+            if let Some(line) = req_text
+                .lines()
+                .find(|l| l.to_ascii_lowercase().starts_with("x-cashu:"))
+            {
                 let tok_str = line.split_once(':').unwrap().1.trim();
                 let decoded = CashuTokenV4::decode(tok_str).expect("valid cashuB token");
                 assert_eq!(decoded.total_amount(), Some(5));

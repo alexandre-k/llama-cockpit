@@ -93,16 +93,25 @@ impl App {
                     self.mode = InputMode::Normal;
                     self.start_publish();
                 }
-                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => self.mode = InputMode::Normal,
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                    self.mode = InputMode::Normal
+                }
                 _ => self.modal = Some(Modal::Publish(plan)),
             },
-            Modal::MercariZoom { cards, mut selected } => match key.code {
+            Modal::MercariZoom {
+                cards,
+                mut selected,
+            } => match key.code {
                 KeyCode::Esc | KeyCode::Char('q') | KeyCode::Char('z') => {
                     self.mode = InputMode::Normal;
                 }
                 KeyCode::Left | KeyCode::Char('h') => {
                     if !cards.is_empty() {
-                        selected = if selected == 0 { cards.len() - 1 } else { selected - 1 };
+                        selected = if selected == 0 {
+                            cards.len() - 1
+                        } else {
+                            selected - 1
+                        };
                         self.chat.mercari_sel = selected;
                     }
                     self.modal = Some(Modal::MercariZoom { cards, selected });
@@ -135,7 +144,10 @@ impl App {
                 }
                 _ => self.modal = Some(Modal::MercariZoom { cards, selected }),
             },
-            Modal::ChatHistory { sessions, mut selected } => match key.code {
+            Modal::ChatHistory {
+                sessions,
+                mut selected,
+            } => match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => self.mode = InputMode::Normal,
                 KeyCode::Down | KeyCode::Char('j') => {
                     if !sessions.is_empty() {
@@ -145,7 +157,11 @@ impl App {
                 }
                 KeyCode::Up | KeyCode::Char('k') => {
                     if !sessions.is_empty() {
-                        selected = if selected == 0 { sessions.len() - 1 } else { selected - 1 };
+                        selected = if selected == 0 {
+                            sessions.len() - 1
+                        } else {
+                            selected - 1
+                        };
                     }
                     self.modal = Some(Modal::ChatHistory { sessions, selected });
                 }
@@ -158,7 +174,12 @@ impl App {
                 }
                 _ => self.modal = Some(Modal::ChatHistory { sessions, selected }),
             },
-            Modal::MemorySearch { mut input, mut items, mut selected, mut loading } => {
+            Modal::MemorySearch {
+                mut input,
+                mut items,
+                mut selected,
+                mut loading,
+            } => {
                 if key.modifiers.contains(KeyModifiers::CONTROL) && key.code == KeyCode::Char('d') {
                     if let Some(item) = items.get(selected).cloned() {
                         if crate::memory::MemoryStore::open(&self.cfg.llm_home)
@@ -172,7 +193,12 @@ impl App {
                             self.toast(format!("Deleted memory #{}", item.id), ToastKind::Ok);
                         }
                     }
-                    self.modal = Some(Modal::MemorySearch { input, items, selected, loading });
+                    self.modal = Some(Modal::MemorySearch {
+                        input,
+                        items,
+                        selected,
+                        loading,
+                    });
                     return;
                 }
                 match key.code {
@@ -181,13 +207,27 @@ impl App {
                         if !items.is_empty() {
                             selected = (selected + 1) % items.len();
                         }
-                        self.modal = Some(Modal::MemorySearch { input, items, selected, loading });
+                        self.modal = Some(Modal::MemorySearch {
+                            input,
+                            items,
+                            selected,
+                            loading,
+                        });
                     }
                     KeyCode::Up => {
                         if !items.is_empty() {
-                            selected = if selected == 0 { items.len() - 1 } else { selected - 1 };
+                            selected = if selected == 0 {
+                                items.len() - 1
+                            } else {
+                                selected - 1
+                            };
                         }
-                        self.modal = Some(Modal::MemorySearch { input, items, selected, loading });
+                        self.modal = Some(Modal::MemorySearch {
+                            input,
+                            items,
+                            selected,
+                            loading,
+                        });
                     }
                     KeyCode::Delete => {
                         if let Some(item) = items.get(selected).cloned() {
@@ -202,7 +242,12 @@ impl App {
                                 self.toast(format!("Deleted memory #{}", item.id), ToastKind::Ok);
                             }
                         }
-                        self.modal = Some(Modal::MemorySearch { input, items, selected, loading });
+                        self.modal = Some(Modal::MemorySearch {
+                            input,
+                            items,
+                            selected,
+                            loading,
+                        });
                     }
                     KeyCode::Enter => {
                         let q = input.value().trim().to_string();
@@ -214,24 +259,49 @@ impl App {
                             loading = true;
                             self.spawn_memory_hybrid_search(q);
                         }
-                        self.modal = Some(Modal::MemorySearch { input, items, selected, loading });
+                        self.modal = Some(Modal::MemorySearch {
+                            input,
+                            items,
+                            selected,
+                            loading,
+                        });
                     }
                     KeyCode::Backspace => {
                         input.backspace();
                         items = self.load_memory_items_sync(input.value());
                         selected = 0;
-                        self.modal = Some(Modal::MemorySearch { input, items, selected, loading: false });
+                        self.modal = Some(Modal::MemorySearch {
+                            input,
+                            items,
+                            selected,
+                            loading: false,
+                        });
                     }
                     KeyCode::Char(c) if !key.modifiers.contains(KeyModifiers::CONTROL) => {
                         input.insert_char(c);
                         items = self.load_memory_items_sync(input.value());
                         selected = 0;
-                        self.modal = Some(Modal::MemorySearch { input, items, selected, loading: false });
+                        self.modal = Some(Modal::MemorySearch {
+                            input,
+                            items,
+                            selected,
+                            loading: false,
+                        });
                     }
-                    _ => self.modal = Some(Modal::MemorySearch { input, items, selected, loading }),
+                    _ => {
+                        self.modal = Some(Modal::MemorySearch {
+                            input,
+                            items,
+                            selected,
+                            loading,
+                        })
+                    }
                 }
             }
-            Modal::BrowserEdit { mut input, error: _ } => match key.code {
+            Modal::BrowserEdit {
+                mut input,
+                error: _,
+            } => match key.code {
                 KeyCode::Esc => self.mode = InputMode::Normal,
                 KeyCode::Enter => {
                     let val = input.value().trim().to_string();
@@ -286,11 +356,16 @@ impl App {
                     self.mode = InputMode::Normal;
                     self.start_agent_payment(*order);
                 }
-                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => self.mode = InputMode::Normal,
+                KeyCode::Char('n') | KeyCode::Char('N') | KeyCode::Esc => {
+                    self.mode = InputMode::Normal
+                }
                 _ => self.modal = Some(Modal::Pay(order)),
             },
             Modal::Help => {
-                if matches!(key.code, KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') | KeyCode::Enter) {
+                if matches!(
+                    key.code,
+                    KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') | KeyCode::Enter
+                ) {
                     self.mode = InputMode::Normal;
                 } else {
                     self.modal = Some(Modal::Help);
@@ -351,74 +426,100 @@ impl App {
                 model_id,
                 mut input,
                 error: _,
-            } => match key.code {
-                KeyCode::Esc => {
-                    self.mode = InputMode::Normal;
-                }
-                KeyCode::Enter => {
-                    let s = input.value().trim().to_string();
-                    let parsed = if s == "default" {
-                        Ok(None)
-                    } else if let Ok(n) = s.parse::<u64>() {
-                        if n >= 2048 {
-                            Ok(Some(n))
+            } => {
+                match key.code {
+                    KeyCode::Esc => {
+                        self.mode = InputMode::Normal;
+                    }
+                    KeyCode::Enter => {
+                        let s = input.value().trim().to_string();
+                        let parsed = if s == "default" {
+                            Ok(None)
+                        } else if let Ok(n) = s.parse::<u64>() {
+                            if n >= 2048 {
+                                Ok(Some(n))
+                            } else {
+                                Err("Must be >= 2048 or 'default'.".to_string())
+                            }
                         } else {
-                            Err("Must be >= 2048 or 'default'.".to_string())
-                        }
-                    } else {
-                        Err("Enter an integer >= 2048 or 'default'.".to_string())
-                    };
-                    match parsed {
-                        Ok(sz) => match config::set_ctx(&self.cfg, &model_id, sz) {
-                            Ok(applied) => {
-                                self.mode = InputMode::Normal;
-                                self.toast(
+                            Err("Enter an integer >= 2048 or 'default'.".to_string())
+                        };
+                        match parsed {
+                            Ok(sz) => match config::set_ctx(&self.cfg, &model_id, sz) {
+                                Ok(applied) => {
+                                    self.mode = InputMode::Normal;
+                                    self.toast(
                                     format!("{model_id}: context {applied}. Restart server to apply."),
                                     ToastKind::Ok,
                                 );
-                                self.spawn_models_refresh(false);
-                            }
+                                    self.spawn_models_refresh(false);
+                                }
+                                Err(e) => {
+                                    self.modal = Some(Modal::CtxEdit {
+                                        model_id,
+                                        input,
+                                        error: Some(e.to_string()),
+                                    });
+                                }
+                            },
                             Err(e) => {
                                 self.modal = Some(Modal::CtxEdit {
                                     model_id,
                                     input,
-                                    error: Some(e.to_string()),
+                                    error: Some(e),
                                 });
                             }
-                        },
-                        Err(e) => {
-                            self.modal = Some(Modal::CtxEdit {
-                                model_id,
-                                input,
-                                error: Some(e),
-                            });
                         }
                     }
+                    KeyCode::Backspace => {
+                        input.backspace();
+                        self.modal = Some(Modal::CtxEdit {
+                            model_id,
+                            input,
+                            error: None,
+                        });
+                    }
+                    KeyCode::Delete => {
+                        input.delete();
+                        self.modal = Some(Modal::CtxEdit {
+                            model_id,
+                            input,
+                            error: None,
+                        });
+                    }
+                    KeyCode::Left => {
+                        input.move_left();
+                        self.modal = Some(Modal::CtxEdit {
+                            model_id,
+                            input,
+                            error: None,
+                        });
+                    }
+                    KeyCode::Right => {
+                        input.move_right();
+                        self.modal = Some(Modal::CtxEdit {
+                            model_id,
+                            input,
+                            error: None,
+                        });
+                    }
+                    KeyCode::Char(c) => {
+                        input.insert_char(c);
+                        self.modal = Some(Modal::CtxEdit {
+                            model_id,
+                            input,
+                            error: None,
+                        });
+                    }
+                    _ => {
+                        self.modal = Some(Modal::CtxEdit {
+                            model_id,
+                            input,
+                            error: None,
+                        });
+                    }
                 }
-                KeyCode::Backspace => {
-                    input.backspace();
-                    self.modal = Some(Modal::CtxEdit { model_id, input, error: None });
-                }
-                KeyCode::Delete => {
-                    input.delete();
-                    self.modal = Some(Modal::CtxEdit { model_id, input, error: None });
-                }
-                KeyCode::Left => {
-                    input.move_left();
-                    self.modal = Some(Modal::CtxEdit { model_id, input, error: None });
-                }
-                KeyCode::Right => {
-                    input.move_right();
-                    self.modal = Some(Modal::CtxEdit { model_id, input, error: None });
-                }
-                KeyCode::Char(c) => {
-                    input.insert_char(c);
-                    self.modal = Some(Modal::CtxEdit { model_id, input, error: None });
-                }
-                _ => {
-                    self.modal = Some(Modal::CtxEdit { model_id, input, error: None });
-                }
-            },
+            }
             Modal::DiagView {
                 loading,
                 releases,
@@ -428,14 +529,29 @@ impl App {
                 KeyCode::Esc | KeyCode::Char('q') => self.mode = InputMode::Normal,
                 KeyCode::Down | KeyCode::Char('j') => {
                     scroll = scroll.saturating_add(1);
-                    self.modal = Some(Modal::DiagView { loading, releases, error, scroll });
+                    self.modal = Some(Modal::DiagView {
+                        loading,
+                        releases,
+                        error,
+                        scroll,
+                    });
                 }
                 KeyCode::Up | KeyCode::Char('k') => {
                     scroll = scroll.saturating_sub(1);
-                    self.modal = Some(Modal::DiagView { loading, releases, error, scroll });
+                    self.modal = Some(Modal::DiagView {
+                        loading,
+                        releases,
+                        error,
+                        scroll,
+                    });
                 }
                 _ => {
-                    self.modal = Some(Modal::DiagView { loading, releases, error, scroll });
+                    self.modal = Some(Modal::DiagView {
+                        loading,
+                        releases,
+                        error,
+                        scroll,
+                    });
                 }
             },
             Modal::ModelPicker {
@@ -448,13 +564,25 @@ impl App {
                     if !options.is_empty() {
                         selected = (selected + 1) % options.len();
                     }
-                    self.modal = Some(Modal::ModelPicker { target, options, selected });
+                    self.modal = Some(Modal::ModelPicker {
+                        target,
+                        options,
+                        selected,
+                    });
                 }
                 KeyCode::Up | KeyCode::Char('k') => {
                     if !options.is_empty() {
-                        selected = if selected == 0 { options.len() - 1 } else { selected - 1 };
+                        selected = if selected == 0 {
+                            options.len() - 1
+                        } else {
+                            selected - 1
+                        };
                     }
-                    self.modal = Some(Modal::ModelPicker { target, options, selected });
+                    self.modal = Some(Modal::ModelPicker {
+                        target,
+                        options,
+                        selected,
+                    });
                 }
                 KeyCode::Enter => {
                     self.mode = InputMode::Normal;
@@ -465,11 +593,19 @@ impl App {
                                 self.toast(format!("Chat model: {choice}"), ToastKind::Info);
                             }
                             ModelPickerTarget::AnalyzeModel => {
-                                let v = if choice.starts_with('(') { "" } else { choice.as_str() };
+                                let v = if choice.starts_with('(') {
+                                    ""
+                                } else {
+                                    choice.as_str()
+                                };
                                 self.analyze_ocr.a_model.set_value(v);
                             }
                             ModelPickerTarget::OcrModel => {
-                                let v = if choice.starts_with('(') { "" } else { choice.as_str() };
+                                let v = if choice.starts_with('(') {
+                                    ""
+                                } else {
+                                    choice.as_str()
+                                };
                                 self.analyze_ocr.o_model.set_value(v);
                             }
                             ModelPickerTarget::BenchModel => {
@@ -489,16 +625,26 @@ impl App {
                                     Some(choice.clone())
                                 };
                                 let label = self.hf_advisor_model();
-                                self.toast(format!("HF AI advisor model: {label}"), ToastKind::Info);
+                                self.toast(
+                                    format!("HF AI advisor model: {label}"),
+                                    ToastKind::Info,
+                                );
                             }
                         }
                     }
                 }
                 _ => {
-                    self.modal = Some(Modal::ModelPicker { target, options, selected });
+                    self.modal = Some(Modal::ModelPicker {
+                        target,
+                        options,
+                        selected,
+                    });
                 }
             },
-            Modal::RenameCommands { commands, mut scroll } => match key.code {
+            Modal::RenameCommands {
+                commands,
+                mut scroll,
+            } => match key.code {
                 KeyCode::Esc | KeyCode::Char('q') => self.mode = InputMode::Normal,
                 KeyCode::Down | KeyCode::Char('j') => {
                     scroll = scroll.saturating_add(1);
@@ -588,8 +734,11 @@ impl App {
                         let raw = self.chat.input.value().to_string();
                         let ac = chat_autocomplete_candidates(&raw);
                         if let Some((cmd, _)) = ac.first() {
-                            if let Some(q) = agent_chat_core::find_active_mention_query(&raw, raw.len()) {
-                                let mut completed = String::with_capacity(raw.len() + cmd.len() + 1);
+                            if let Some(q) =
+                                agent_chat_core::find_active_mention_query(&raw, raw.len())
+                            {
+                                let mut completed =
+                                    String::with_capacity(raw.len() + cmd.len() + 1);
                                 completed.push_str(&raw[..q.start]);
                                 completed.push_str(cmd);
                                 completed.push(' ');
@@ -607,10 +756,12 @@ impl App {
                     KeyCode::Home => self.chat.input.home(),
                     KeyCode::End => self.chat.input.end(),
                     KeyCode::Up => {
-                        self.chat.scroll_from_bottom = self.chat.scroll_from_bottom.saturating_add(2);
+                        self.chat.scroll_from_bottom =
+                            self.chat.scroll_from_bottom.saturating_add(2);
                     }
                     KeyCode::Down => {
-                        self.chat.scroll_from_bottom = self.chat.scroll_from_bottom.saturating_sub(2);
+                        self.chat.scroll_from_bottom =
+                            self.chat.scroll_from_bottom.saturating_sub(2);
                     }
                     KeyCode::PageUp => {
                         self.chat.scroll_from_bottom =
@@ -668,16 +819,23 @@ impl App {
                     self.mode = InputMode::Normal;
                     match self.agent.field {
                         AgentField::Preimage => self.use_typed_preimage(),
-                        AgentField::Address => match identity::set_address(&self.cfg, self.agent.address.value()) {
-                            Ok(()) => self.set_agent_signing(Signing::On),
-                            Err(e) => self.toast(format!("{e}"), ToastKind::Error),
-                        },
+                        AgentField::Address => {
+                            match identity::set_address(&self.cfg, self.agent.address.value()) {
+                                Ok(()) => self.set_agent_signing(Signing::On),
+                                Err(e) => self.toast(format!("{e}"), ToastKind::Error),
+                            }
+                        }
                         AgentField::DiscoverSite => {
                             if self.agent.discover_site.value().trim().is_empty() {
-                                self.agent.discover_site.set_value(agent::discover::DEFAULT_DISCOVER_SITE);
+                                self.agent
+                                    .discover_site
+                                    .set_value(agent::discover::DEFAULT_DISCOVER_SITE);
                             }
                             self.toast(
-                                format!("Discover site: {}", self.agent.discover_site.value().trim()),
+                                format!(
+                                    "Discover site: {}",
+                                    self.agent.discover_site.value().trim()
+                                ),
                                 ToastKind::Info,
                             );
                         }
@@ -706,17 +864,50 @@ impl App {
         }
         // Global tab shortcuts
         match key.code {
-            KeyCode::Char('1') => { self.tab = Tab::Dashboard; return; }
-            KeyCode::Char('2') => { self.tab = Tab::Models; return; }
-            KeyCode::Char('3') => { self.tab = Tab::Chat; return; }
-            KeyCode::Char('4') => { self.tab = Tab::Logs; return; }
-            KeyCode::Char('5') => { self.tab = Tab::AnalyzeOcr; return; }
-            KeyCode::Char('6') => { self.tab = Tab::BenchEval; return; }
-            KeyCode::Char('7') => { self.tab = Tab::Settings; return; }
-            KeyCode::Char('8') => { self.tab = Tab::Agent; return; }
-            KeyCode::Tab => { self.tab = self.tab.next(); return; }
-            KeyCode::BackTab => { self.tab = self.tab.prev(); return; }
-            KeyCode::Char('?') => { self.open_modal(Modal::Help); return; }
+            KeyCode::Char('1') => {
+                self.tab = Tab::Dashboard;
+                return;
+            }
+            KeyCode::Char('2') => {
+                self.tab = Tab::Models;
+                return;
+            }
+            KeyCode::Char('3') => {
+                self.tab = Tab::Chat;
+                return;
+            }
+            KeyCode::Char('4') => {
+                self.tab = Tab::Logs;
+                return;
+            }
+            KeyCode::Char('5') => {
+                self.tab = Tab::AnalyzeOcr;
+                return;
+            }
+            KeyCode::Char('6') => {
+                self.tab = Tab::BenchEval;
+                return;
+            }
+            KeyCode::Char('7') => {
+                self.tab = Tab::Settings;
+                return;
+            }
+            KeyCode::Char('8') => {
+                self.tab = Tab::Agent;
+                return;
+            }
+            KeyCode::Tab => {
+                self.tab = self.tab.next();
+                return;
+            }
+            KeyCode::BackTab => {
+                self.tab = self.tab.prev();
+                return;
+            }
+            KeyCode::Char('?') => {
+                self.open_modal(Modal::Help);
+                return;
+            }
             KeyCode::Char('q') => {
                 let active = self.active_work_labels();
                 if !active.is_empty() {
@@ -750,26 +941,37 @@ impl App {
 
     pub(super) fn handle_dashboard_key(&mut self, key: KeyEvent) {
         match key.code {
-            KeyCode::Char('s') => self.request_gpu_action(PendingGpuAction::StartServer { update: false }),
-            KeyCode::Char('S') => self.request_gpu_action(PendingGpuAction::StartServer { update: true }),
+            KeyCode::Char('s') => {
+                self.request_gpu_action(PendingGpuAction::StartServer { update: false })
+            }
+            KeyCode::Char('S') => {
+                self.request_gpu_action(PendingGpuAction::StartServer { update: true })
+            }
             KeyCode::Char('x') => {
                 if self.has_owned_server() {
                     if let Some(ref mut child) = self.server_child {
                         #[cfg(unix)]
                         if let Some(pid) = child.id() {
-                            unsafe { libc::kill(pid as i32, libc::SIGTERM); }
+                            unsafe {
+                                libc::kill(pid as i32, libc::SIGTERM);
+                            }
                         }
                         #[cfg(not(unix))]
                         let _ = child.start_kill();
                     }
-                    self.dashboard.push_log("Sending SIGTERM to llama-swap...".into());
+                    self.dashboard
+                        .push_log("Sending SIGTERM to llama-swap...".into());
                     self.toast("Stopping llama-swap...", ToastKind::Info);
                 } else {
                     self.toast("No TUI-owned server to stop.", ToastKind::Info);
                 }
             }
-            KeyCode::Char('I') => self.request_gpu_action(PendingGpuAction::Install { update: false }),
-            KeyCode::Char('u') => self.request_gpu_action(PendingGpuAction::Install { update: true }),
+            KeyCode::Char('I') => {
+                self.request_gpu_action(PendingGpuAction::Install { update: false })
+            }
+            KeyCode::Char('u') => {
+                self.request_gpu_action(PendingGpuAction::Install { update: true })
+            }
             KeyCode::Char('d') => self.spawn_diag(),
             KeyCode::Char('l') => self.dashboard.show_logs = !self.dashboard.show_logs,
             KeyCode::Char('r') => {
@@ -785,5 +987,4 @@ impl App {
             _ => {}
         }
     }
-
 }

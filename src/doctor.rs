@@ -224,11 +224,27 @@ pub async fn run_doctor_chat(
                 }
                 total_t += st.t_total;
                 total_load += st.t_load;
-                total_gen += st.timings.get("predicted_n").and_then(|v| v.as_u64()).unwrap_or(0);
-                total_prompt += st.timings.get("prompt_n").and_then(|v| v.as_u64()).unwrap_or(0);
-                total_cache += st.timings.get("cache_n").and_then(|v| v.as_u64()).unwrap_or(0);
+                total_gen += st
+                    .timings
+                    .get("predicted_n")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                total_prompt += st
+                    .timings
+                    .get("prompt_n")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
+                total_cache += st
+                    .timings
+                    .get("cache_n")
+                    .and_then(|v| v.as_u64())
+                    .unwrap_or(0);
                 total_think += st.think_tokens;
-                if let Some(pps) = st.timings.get("predicted_per_second").and_then(|v| v.as_f64()) {
+                if let Some(pps) = st
+                    .timings
+                    .get("predicted_per_second")
+                    .and_then(|v| v.as_f64())
+                {
                     if pps > 0.0 {
                         last_pps = pps;
                     }

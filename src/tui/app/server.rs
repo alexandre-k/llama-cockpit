@@ -19,8 +19,8 @@ impl App {
         let tx = self.event_tx.clone();
         tokio::spawn(async move {
             let res = tokio::task::spawn_blocking(move || {
-                let rows = config::list_installed_models_detailed(&cfg, rescan)
-                    .map_err(|e| e.to_string());
+                let rows =
+                    config::list_installed_models_detailed(&cfg, rescan).map_err(|e| e.to_string());
                 let ram = install::avail_ram_gb();
                 (rows, ram)
             })
@@ -35,7 +35,9 @@ impl App {
         let root = self.cfg.models_dir.clone();
         let tx = self.event_tx.clone();
         tokio::spawn(async move {
-            if let Ok(report) = tokio::task::spawn_blocking(move || orphans::analyze_cleanup(&root)).await {
+            if let Ok(report) =
+                tokio::task::spawn_blocking(move || orphans::analyze_cleanup(&root)).await
+            {
                 let _ = tx.send(AppEvent::CleanupLoaded(report));
             }
         });
@@ -144,25 +146,35 @@ impl App {
 
     pub(super) fn start_managed_server(&mut self, update: bool) {
         if self.has_owned_server() {
-            self.toast("TUI-managed llama-swap is already running.", ToastKind::Warn);
+            self.toast(
+                "TUI-managed llama-swap is already running.",
+                ToastKind::Warn,
+            );
             return;
         }
         if install::port_open(self.cfg.port) {
             self.toast(
-                format!("Port {} is already in use by an external server.", self.cfg.port),
+                format!(
+                    "Port {} is already in use by an external server.",
+                    self.cfg.port
+                ),
                 ToastKind::Warn,
             );
             return;
         }
         let swap_bin = self.cfg.bin_dir.join("llama-swap");
         if !swap_bin.exists() && !update {
-            self.toast("Not installed yet. Press 'I' to install first.", ToastKind::Warn);
+            self.toast(
+                "Not installed yet. Press 'I' to install first.",
+                ToastKind::Warn,
+            );
             return;
         }
         self.dashboard.show_logs = true;
         if update {
             self.dashboard.install_running = true;
-            self.dashboard.push_log("Checking for updates before starting server...".into());
+            self.dashboard
+                .push_log("Checking for updates before starting server...".into());
             let cfg = self.cfg.clone();
             let tx = self.event_tx.clone();
             self.install_handle = Some(tokio::spawn(async move {
@@ -186,7 +198,10 @@ impl App {
 
     pub(super) fn spawn_llama_swap_child(&mut self) {
         if let Err(e) = config::write_config(&self.cfg) {
-            self.toast(format!("Failed to write config.yaml: {e}"), ToastKind::Error);
+            self.toast(
+                format!("Failed to write config.yaml: {e}"),
+                ToastKind::Error,
+            );
             return;
         }
         let swap_bin = self.cfg.bin_dir.join("llama-swap");
@@ -222,10 +237,8 @@ impl App {
                         }
                     });
                 }
-                self.dashboard.push_log(format!(
-                    "Started llama-swap on {}",
-                    self.cfg.listen_addr
-                ));
+                self.dashboard
+                    .push_log(format!("Started llama-swap on {}", self.cfg.listen_addr));
                 self.dashboard.server_owned = true;
                 self.server_child = Some(child);
                 self.toast("Started llama-swap.", ToastKind::Ok);
@@ -316,8 +329,10 @@ impl App {
             }
             KeyCode::Char('r') => match config::write_config(&self.cfg) {
                 Ok(_) => {
-                    self.settings.last_message =
-                        Some("Regenerated config.yaml and models.txt. Restart llama-swap to apply.".into());
+                    self.settings.last_message = Some(
+                        "Regenerated config.yaml and models.txt. Restart llama-swap to apply."
+                            .into(),
+                    );
                     self.toast("Regenerated config.yaml.", ToastKind::Ok);
                     self.spawn_models_refresh(false);
                     self.spawn_status_refresh();
@@ -369,13 +384,14 @@ impl App {
                 return;
             }
 
-            let (listener, client, auth_url, state, verifier) = match hf::prepare_pkce_login(&cfg, &base).await {
-                Ok(v) => v,
-                Err(e) => {
-                    let _ = tx.send(AppEvent::HfAuthDone(Err(e)));
-                    return;
-                }
-            };
+            let (listener, client, auth_url, state, verifier) =
+                match hf::prepare_pkce_login(&cfg, &base).await {
+                    Ok(v) => v,
+                    Err(e) => {
+                        let _ = tx.send(AppEvent::HfAuthDone(Err(e)));
+                        return;
+                    }
+                };
             let _ = tx.send(AppEvent::HfDeviceCode {
                 code: "Browser PKCE".into(),
                 uri: auth_url.clone(),

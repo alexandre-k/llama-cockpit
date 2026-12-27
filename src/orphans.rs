@@ -23,7 +23,10 @@ fn read_u64(f: &mut File) -> std::io::Result<u64> {
 fn read_str(f: &mut File) -> std::io::Result<String> {
     let len = read_u64(f)? as usize;
     if len > 16 * 1024 * 1024 {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "string too large"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "string too large",
+        ));
     }
     let mut buf = vec![0u8; len];
     f.read_exact(&mut buf)?;
@@ -69,38 +72,57 @@ fn gguf_meta(path: &Path) -> Option<HashMap<String, String>> {
                     }
                 } else {
                     let sz = scalar_size(et)?;
-                    f.seek(SeekFrom::Current((sz.checked_mul(n)?) as i64)).ok()?;
+                    f.seek(SeekFrom::Current((sz.checked_mul(n)?) as i64))
+                        .ok()?;
                 }
                 None
             }
             0 => {
-                let mut b = [0u8; 1]; f.read_exact(&mut b).ok()?; Some(b[0].to_string())
+                let mut b = [0u8; 1];
+                f.read_exact(&mut b).ok()?;
+                Some(b[0].to_string())
             }
             1 => {
-                let mut b = [0u8; 1]; f.read_exact(&mut b).ok()?; Some((b[0] as i8).to_string())
+                let mut b = [0u8; 1];
+                f.read_exact(&mut b).ok()?;
+                Some((b[0] as i8).to_string())
             }
             2 => {
-                let mut b = [0u8; 2]; f.read_exact(&mut b).ok()?; Some(u16::from_le_bytes(b).to_string())
+                let mut b = [0u8; 2];
+                f.read_exact(&mut b).ok()?;
+                Some(u16::from_le_bytes(b).to_string())
             }
             3 => {
-                let mut b = [0u8; 2]; f.read_exact(&mut b).ok()?; Some(i16::from_le_bytes(b).to_string())
+                let mut b = [0u8; 2];
+                f.read_exact(&mut b).ok()?;
+                Some(i16::from_le_bytes(b).to_string())
             }
             4 => Some(read_u32(&mut f).ok()?.to_string()),
             5 => {
-                let mut b = [0u8; 4]; f.read_exact(&mut b).ok()?; Some(i32::from_le_bytes(b).to_string())
+                let mut b = [0u8; 4];
+                f.read_exact(&mut b).ok()?;
+                Some(i32::from_le_bytes(b).to_string())
             }
             6 => {
-                let mut b = [0u8; 4]; f.read_exact(&mut b).ok()?; Some(f32::from_le_bytes(b).to_string())
+                let mut b = [0u8; 4];
+                f.read_exact(&mut b).ok()?;
+                Some(f32::from_le_bytes(b).to_string())
             }
             7 => {
-                let mut b = [0u8; 1]; f.read_exact(&mut b).ok()?; Some((b[0] != 0).to_string())
+                let mut b = [0u8; 1];
+                f.read_exact(&mut b).ok()?;
+                Some((b[0] != 0).to_string())
             }
             10 => Some(read_u64(&mut f).ok()?.to_string()),
             11 => {
-                let mut b = [0u8; 8]; f.read_exact(&mut b).ok()?; Some(i64::from_le_bytes(b).to_string())
+                let mut b = [0u8; 8];
+                f.read_exact(&mut b).ok()?;
+                Some(i64::from_le_bytes(b).to_string())
             }
             12 => {
-                let mut b = [0u8; 8]; f.read_exact(&mut b).ok()?; Some(f64::from_le_bytes(b).to_string())
+                let mut b = [0u8; 8];
+                f.read_exact(&mut b).ok()?;
+                Some(f64::from_le_bytes(b).to_string())
             }
             _ => return None,
         };
@@ -158,7 +180,10 @@ pub fn fmt_gib(n: u64) -> String {
 }
 
 fn norm(s: &str) -> String {
-    s.to_lowercase().chars().filter(|c| c.is_ascii_alphanumeric()).collect()
+    s.to_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric())
+        .collect()
 }
 
 fn pref_rank(f: &str) -> usize {
@@ -224,7 +249,10 @@ pub fn analyze_cleanup(root: &Path) -> CleanupReport {
             continue;
         };
         let name = meta.get("general.name").cloned().unwrap_or_default();
-        let arch = meta.get("general.architecture").cloned().unwrap_or_default();
+        let arch = meta
+            .get("general.architecture")
+            .cloned()
+            .unwrap_or_default();
         let is_proj = fname.to_lowercase().starts_with("mmproj") || arch == "clip";
         let dim = if !is_proj {
             meta.get(&format!("{arch}.embedding_length")).cloned()
@@ -233,8 +261,19 @@ pub fn analyze_cleanup(root: &Path) -> CleanupReport {
                 .or_else(|| meta.get("clip.projection_dim"))
                 .cloned()
         };
-        let entry = GgufEntry { path: p, rel, file: fname, size, name, dim };
-        if is_proj { projs.push(entry); } else { models.push(entry); }
+        let entry = GgufEntry {
+            path: p,
+            rel,
+            file: fname,
+            size,
+            name,
+            dim,
+        };
+        if is_proj {
+            projs.push(entry);
+        } else {
+            models.push(entry);
+        }
     }
 
     let mut remove: Vec<RemovableItem> = Vec::new();
@@ -291,7 +330,9 @@ pub fn analyze_cleanup(root: &Path) -> CleanupReport {
         let pdir = p.path.parent();
         let by_file: Vec<&GgufEntry> = models
             .iter()
-            .filter(|m| m.path.parent() == pdir && !pst.is_empty() && norm(&stem_quant(&m.file)) == pst)
+            .filter(|m| {
+                m.path.parent() == pdir && !pst.is_empty() && norm(&stem_quant(&m.file)) == pst
+            })
             .collect();
         let (own, how): (Vec<&GgufEntry>, &'static str) = if !by_file.is_empty() {
             (by_file, "file name")
@@ -318,18 +359,36 @@ pub fn analyze_cleanup(root: &Path) -> CleanupReport {
         };
         owners_log.push((p.rel.clone(), own.iter().map(|m| m.rel.clone()).collect()));
         if own.is_empty() {
-            let label = if p.name.is_empty() { "unnamed" } else { &p.name };
+            let label = if p.name.is_empty() {
+                "unnamed"
+            } else {
+                &p.name
+            };
             remove.push(RemovableItem {
                 rel: p.rel.clone(),
                 size: p.size,
                 reason: format!("vision projector ({label}) for a model that is not here"),
             });
         } else if own.len() == 1 || how != "size match only" {
-            groups.entry(own[0].rel.clone()).or_default().push((p.clone(), how));
+            groups
+                .entry(own[0].rel.clone())
+                .or_default()
+                .push((p.clone(), how));
         } else {
-            let label = if p.name.is_empty() { "unnamed" } else { &p.name };
-            let list = own.iter().map(|m| m.rel.as_str()).collect::<Vec<_>>().join(", ");
-            notes.push(format!("{p_rel} ({label}) fits several models: {list}. Not sure which: leave it, or test.", p_rel = p.rel));
+            let label = if p.name.is_empty() {
+                "unnamed"
+            } else {
+                &p.name
+            };
+            let list = own
+                .iter()
+                .map(|m| m.rel.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
+            notes.push(format!(
+                "{p_rel} ({label}) fits several models: {list}. Not sure which: leave it, or test.",
+                p_rel = p.rel
+            ));
         }
     }
 
@@ -340,12 +399,25 @@ pub fn analyze_cleanup(root: &Path) -> CleanupReport {
             remove.push(RemovableItem {
                 rel: extra.rel.clone(),
                 size: extra.size,
-                reason: format!("extra precision of the projector for {mrel} (llm uses {})", keep.file),
+                reason: format!(
+                    "extra precision of the projector for {mrel} (llm uses {})",
+                    keep.file
+                ),
             });
         }
         if *keep_how != "file name" {
-            let q = if pref_rank(&keep.file) == 0 { "Q8_0" } else { "F16" };
-            let base = stem_quant(Path::new(&mrel).file_name().unwrap_or_default().to_str().unwrap_or(""));
+            let q = if pref_rank(&keep.file) == 0 {
+                "Q8_0"
+            } else {
+                "F16"
+            };
+            let base = stem_quant(
+                Path::new(&mrel)
+                    .file_name()
+                    .unwrap_or_default()
+                    .to_str()
+                    .unwrap_or(""),
+            );
             let want = format!("mmproj-{base}-{q}.gguf");
             let dest = keep.path.parent().unwrap_or(root).join(&want);
             let mv_cmd = format!("mv '{}' '{}'", keep.path.display(), dest.display());
@@ -365,7 +437,11 @@ pub fn analyze_cleanup(root: &Path) -> CleanupReport {
         } else {
             (o, e)
         };
-        let why = if groups.contains_key(&keep.rel) { " (its vision projector files are named after it)" } else { "" };
+        let why = if groups.contains_key(&keep.rel) {
+            " (its vision projector files are named after it)"
+        } else {
+            ""
+        };
         notes.push(format!(
             "{} and {} are the same model ({}, {}) from different uploads. Keep {}{why}; removing the other frees {}.",
             drop_.rel, keep.rel, keep.name, fmt_gb(keep.size), keep.rel, fmt_gb(drop_.size)
@@ -383,10 +459,18 @@ pub fn analyze_cleanup(root: &Path) -> CleanupReport {
         }
         for (d, fn_) in man_files {
             let p = d.join(&fn_);
-            let Ok(txt) = fs::read_to_string(&p) else { continue };
-            let Ok(j) = serde_json::from_str::<Value>(&txt) else { continue };
+            let Ok(txt) = fs::read_to_string(&p) else {
+                continue;
+            };
+            let Ok(j) = serde_json::from_str::<Value>(&txt) else {
+                continue;
+            };
             names.push(p.strip_prefix(&man_dir).unwrap_or(&p).display().to_string());
-            if let Some(dig) = j.get("config").and_then(|c| c.get("digest")).and_then(|v| v.as_str()) {
+            if let Some(dig) = j
+                .get("config")
+                .and_then(|c| c.get("digest"))
+                .and_then(|v| v.as_str())
+            {
                 refs.insert(dig.replace(':', "-"));
             }
             if let Some(layers) = j.get("layers").and_then(|v| v.as_array()) {
@@ -412,7 +496,11 @@ pub fn analyze_cleanup(root: &Path) -> CleanupReport {
                 }
             }
         }
-        let model_list = if names.is_empty() { "none".into() } else { names.join(", ") };
+        let model_list = if names.is_empty() {
+            "none".into()
+        } else {
+            names.join(", ")
+        };
         let summary = format!(
             "blobs/, manifests/, metadata/ are an Ollama-format store ({}; models: {model_list}). llm and llama.cpp do not use them. If you no longer use Ollama with this folder, all three folders can go.",
             fmt_gb(total)
@@ -444,7 +532,12 @@ pub fn cmd_cleanup(root: &Path) -> Result<()> {
     if !report.removable.is_empty() {
         println!("Safe to remove:");
         for item in &report.removable {
-            println!("  {:>8}  {}\n            {}", fmt_gb(item.size), item.rel, item.reason);
+            println!(
+                "  {:>8}  {}\n            {}",
+                fmt_gb(item.size),
+                item.rel,
+                item.reason
+            );
         }
         println!("\n  Total: {}", fmt_gb(report.total_removable_bytes));
     } else {
@@ -458,7 +551,11 @@ pub fn cmd_cleanup(root: &Path) -> Result<()> {
     }
     println!("\nOwners found for vision projectors:");
     for (rel, own) in report.owners {
-        let list = if own.is_empty() { "(none)".into() } else { own.join(", ") };
+        let list = if own.is_empty() {
+            "(none)".into()
+        } else {
+            own.join(", ")
+        };
         println!("  {rel}  ->  {list}");
     }
     Ok(())

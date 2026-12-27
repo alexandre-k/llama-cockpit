@@ -70,10 +70,16 @@ pub fn render_chat_markdown_from_messages(
                 out.push('\n');
             }
             ChatRole::Notice => {
-                out.push_str(&format!("> *Notice:* {}\n\n", msg.content.replace('\n', " ")));
+                out.push_str(&format!(
+                    "> *Notice:* {}\n\n",
+                    msg.content.replace('\n', " ")
+                ));
             }
             ChatRole::Error => {
-                out.push_str(&format!("> **Error:** {}\n\n", msg.content.replace('\n', " ")));
+                out.push_str(&format!(
+                    "> **Error:** {}\n\n",
+                    msg.content.replace('\n', " ")
+                ));
             }
         }
     }
@@ -120,7 +126,10 @@ pub fn export_chat_markdown_messages(
             }
             resolved
         }
-        None => chats_dir.join(format!("export_{}.md", Local::now().format("%Y%m%d_%H%M%S"))),
+        None => chats_dir.join(format!(
+            "export_{}.md",
+            Local::now().format("%Y%m%d_%H%M%S")
+        )),
     };
 
     if let Some(parent) = target.parent() {
@@ -148,7 +157,8 @@ mod tests {
 
     #[test]
     fn test_render_and_export_chat_markdown() {
-        let dir = std::env::temp_dir().join(format!("agent_chat_core_export_{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("agent_chat_core_export_{}", std::process::id()));
         let history = vec![
             ChatMessage {
                 role: ChatRole::User,
@@ -164,7 +174,9 @@ mod tests {
             },
         ];
 
-        let path = export_chat_markdown_messages(&dir, "qwen3.5-9b", &history, &[], Some("my_chat")).unwrap();
+        let path =
+            export_chat_markdown_messages(&dir, "qwen3.5-9b", &history, &[], Some("my_chat"))
+                .unwrap();
         assert!(path.ends_with("my_chat.md"));
         let body = fs::read_to_string(&path).unwrap();
         assert!(body.contains("## you"));

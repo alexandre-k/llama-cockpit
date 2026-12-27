@@ -1,11 +1,11 @@
 use crate::api::fmt_num;
-use crate::eval::{BenchRunResult, EvalItemRow, EvalSummaryRow, DEFAULT_PAIRS};
+use crate::eval::{BenchRunResult, DEFAULT_PAIRS, EvalItemRow, EvalSummaryRow};
 use crate::tui::ui::{ACCENT, ERR, FG, MUTED, OK, WARN};
+use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{Block, Borders, Gauge, Paragraph, Row, Table, Wrap};
-use ratatui::Frame;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BenchEvalSubView {
@@ -94,7 +94,13 @@ impl BenchEvalState {
         DEFAULT_PAIRS
             .iter()
             .enumerate()
-            .filter_map(|(i, p)| if *self.eval_pairs.get(i).unwrap_or(&false) { Some((*p).to_string()) } else { None })
+            .filter_map(|(i, p)| {
+                if *self.eval_pairs.get(i).unwrap_or(&false) {
+                    Some((*p).to_string())
+                } else {
+                    None
+                }
+            })
             .collect()
     }
 }
@@ -142,11 +148,17 @@ fn render_bench(f: &mut Frame, area: Rect, state: &BenchEvalState, spinner: char
         .split(area);
 
     let status_s = if state.bench_running {
-        Span::styled(format!(" {spinner} {}", state.bench_status), Style::default().fg(ACCENT))
+        Span::styled(
+            format!(" {spinner} {}", state.bench_status),
+            Style::default().fg(ACCENT),
+        )
     } else if let Some(ref e) = state.bench_error {
         Span::styled(format!(" Error: {e}"), Style::default().fg(ERR))
     } else {
-        Span::styled(" Press 'r' or Enter to run (2 passes, prompt reading + writing speed).", Style::default().fg(MUTED))
+        Span::styled(
+            " Press 'r' or Enter to run (2 passes, prompt reading + writing speed).",
+            Style::default().fg(MUTED),
+        )
     };
 
     f.render_widget(
@@ -157,7 +169,10 @@ fn render_bench(f: &mut Frame, area: Rect, state: &BenchEvalState, spinner: char
                     state.bench_model.clone(),
                     Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
                 ),
-                Span::styled("   (m pick model · r run · Esc cancel)", Style::default().fg(MUTED)),
+                Span::styled(
+                    "   (m pick model · r run · Esc cancel)",
+                    Style::default().fg(MUTED),
+                ),
             ]),
             Line::from(status_s),
         ])
@@ -253,27 +268,48 @@ fn render_eval(
     let judge_s = state.eval_judge.as_deref().unwrap_or("(self)");
     let flags_line = Line::from(vec![
         Span::styled(" Suite (s): ", Style::default().fg(MUTED)),
-        Span::styled(suite, Style::default().fg(ACCENT).add_modifier(Modifier::BOLD)),
+        Span::styled(
+            suite,
+            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+        ),
         Span::styled(" · Judge (J): ", Style::default().fg(MUTED)),
         Span::raw(judge_s),
         Span::styled(" · ", Style::default().fg(MUTED)),
         Span::styled(
-            if state.eval_fast { "[x] fast (f)" } else { "[ ] fast (f)" },
+            if state.eval_fast {
+                "[x] fast (f)"
+            } else {
+                "[ ] fast (f)"
+            },
             Style::default().fg(if state.eval_fast { ACCENT } else { FG }),
         ),
         Span::raw(" "),
         Span::styled(
-            if state.eval_no_run { "[x] no-run (N)" } else { "[ ] no-run (N)" },
+            if state.eval_no_run {
+                "[x] no-run (N)"
+            } else {
+                "[ ] no-run (N)"
+            },
             Style::default().fg(if state.eval_no_run { OK } else { WARN }),
         ),
         Span::raw(" "),
         Span::styled(
-            if state.eval_step { "[x] step (S)" } else { "[ ] step (S)" },
+            if state.eval_step {
+                "[x] step (S)"
+            } else {
+                "[ ] step (S)"
+            },
             Style::default().fg(if state.eval_step { ACCENT } else { FG }),
         ),
     ]);
 
-    let sec_marker = |s: usize| if state.eval_config_section == s { ACCENT } else { MUTED };
+    let sec_marker = |s: usize| {
+        if state.eval_config_section == s {
+            ACCENT
+        } else {
+            MUTED
+        }
+    };
     let models_str: Vec<String> = installed_models
         .iter()
         .enumerate()
@@ -343,14 +379,12 @@ fn render_eval(
         " Eval Config (r run · v switch section · Space toggle · h/l move) ".into()
     };
     f.render_widget(
-        Paragraph::new(cfg_lines)
-            .wrap(Wrap { trim: false })
-            .block(
-                Block::default()
-                    .title(cfg_title)
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(MUTED)),
-            ),
+        Paragraph::new(cfg_lines).wrap(Wrap { trim: false }).block(
+            Block::default()
+                .title(cfg_title)
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(MUTED)),
+        ),
         chunks[0],
     );
 
@@ -371,7 +405,11 @@ fn render_eval(
                     Block::default()
                         .title(" Progress ")
                         .borders(Borders::ALL)
-                        .border_style(Style::default().fg(if state.eval_running { ACCENT } else { MUTED })),
+                        .border_style(Style::default().fg(if state.eval_running {
+                            ACCENT
+                        } else {
+                            MUTED
+                        })),
                 )
                 .gauge_style(Style::default().fg(ACCENT))
                 .ratio(ratio)
@@ -490,18 +528,19 @@ fn render_eval(
         }
         if !sp.test_log.is_empty() {
             for l in sp.test_log.lines().take(2) {
-                slines.push(Line::from(Span::styled(format!(" {l}"), Style::default().fg(MUTED))));
+                slines.push(Line::from(Span::styled(
+                    format!(" {l}"),
+                    Style::default().fg(MUTED),
+                )));
             }
         }
         f.render_widget(
-            Paragraph::new(slines)
-                .wrap(Wrap { trim: false })
-                .block(
-                    Block::default()
-                        .title(" Step Pause ")
-                        .borders(Borders::ALL)
-                        .border_style(Style::default().fg(WARN)),
-                ),
+            Paragraph::new(slines).wrap(Wrap { trim: false }).block(
+                Block::default()
+                    .title(" Step Pause ")
+                    .borders(Borders::ALL)
+                    .border_style(Style::default().fg(WARN)),
+            ),
             step_area,
         );
     }

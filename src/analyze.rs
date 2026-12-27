@@ -1,5 +1,5 @@
-use crate::api::{format_summary, ApiClient, RunStats, StreamEvent};
-use anyhow::{bail, Result};
+use crate::api::{ApiClient, RunStats, StreamEvent, format_summary};
+use anyhow::{Result, bail};
 use chrono::Local;
 use reqwest::header::USER_AGENT;
 use serde_json::json;
@@ -37,14 +37,22 @@ pub async fn run_analyze_streaming(
     let _ = tx.send(AnalyzeEvent::Notice(format!("Loading source: {source}")));
     let mut text = load_source(api, source).await?.trim().to_string();
     if text.chars().count() < 200 {
-        bail!("Got almost no article text. If it is a link, the site may block scripts: copy the article into a .txt file.");
+        bail!(
+            "Got almost no article text. If it is a link, the site may block scripts: copy the article into a .txt file."
+        );
     }
     let sample: Vec<char> = text.chars().take(5000).collect();
     let cjk = sample
         .iter()
-        .filter(|&&ch| ('\u{3040}'..='\u{9fff}').contains(&ch) || ('\u{ac00}'..='\u{d7af}').contains(&ch))
+        .filter(|&&ch| {
+            ('\u{3040}'..='\u{9fff}').contains(&ch) || ('\u{ac00}'..='\u{d7af}').contains(&ch)
+        })
         .count();
-    let limit = if !sample.is_empty() && (cjk as f64) > (sample.len() as f64) * 0.3 { 8000 } else { 30000 };
+    let limit = if !sample.is_empty() && (cjk as f64) > (sample.len() as f64) * 0.3 {
+        8000
+    } else {
+        30000
+    };
     let total_chars = text.chars().count();
     if total_chars > limit {
         let _ = tx.send(AnalyzeEvent::Notice(format!(
@@ -71,7 +79,10 @@ pub async fn run_analyze_streaming(
 
     let out_dir = api.cfg.llm_home.join("analyses");
     fs::create_dir_all(&out_dir)?;
-    let out_path = out_dir.join(format!("analysis_{}.md", Local::now().format("%Y%m%d_%H%M%S")));
+    let out_path = out_dir.join(format!(
+        "analysis_{}.md",
+        Local::now().format("%Y%m%d_%H%M%S")
+    ));
     let src_disp = if source.starts_with("http") {
         source.to_string()
     } else {
@@ -79,7 +90,11 @@ pub async fn run_analyze_streaming(
             .map(|p| p.display().to_string())
             .unwrap_or_else(|_| source.to_string())
     };
-    let pps = stats.timings.get("predicted_per_second").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let pps = stats
+        .timings
+        .get("predicted_per_second")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
     let content = format!(
         "# Analysis\n\nSource: {src_disp}\nModel: {model}\nSpeed: {pps:.1} tok/s, {:.0}s\n\n{answer}\n",
         stats.t_total
@@ -119,9 +134,13 @@ fn decode_entities(s: &str) -> String {
                     "apos" | "#39" => Some('\''),
                     "nbsp" => Some(' '),
                     _ if ent.starts_with("#x") || ent.starts_with("#X") => {
-                        u32::from_str_radix(&ent[2..], 16).ok().and_then(char::from_u32)
+                        u32::from_str_radix(&ent[2..], 16)
+                            .ok()
+                            .and_then(char::from_u32)
                     }
-                    _ if ent.starts_with('#') => ent[1..].parse::<u32>().ok().and_then(char::from_u32),
+                    _ if ent.starts_with('#') => {
+                        ent[1..].parse::<u32>().ok().and_then(char::from_u32)
+                    }
                     _ => None,
                 };
                 if let Some(ch) = replaced {
@@ -139,7 +158,9 @@ fn decode_entities(s: &str) -> String {
 }
 
 fn html_to_text(raw: &str) -> String {
-    const SKIP: &[&str] = &["script", "style", "nav", "header", "footer", "aside", "form", "noscript", "svg"];
+    const SKIP: &[&str] = &[
+        "script", "style", "nav", "header", "footer", "aside", "form", "noscript", "svg",
+    ];
     const BREAKS: &[&str] = &["p", "br", "h1", "h2", "h3", "li", "div"];
     let mut out = String::new();
     let mut skip_depth = 0usize;
@@ -176,7 +197,9 @@ fn html_to_text(raw: &str) -> String {
         }
         let next_lt = rest.find('<').unwrap_or(rest.len());
         if next_lt == 0 {
-            if skip_depth == 0 { out.push('<'); }
+            if skip_depth == 0 {
+                out.push('<');
+            }
             i += 1;
             continue;
         }
@@ -185,8 +208,7 @@ fn html_to_text(raw: &str) -> String {
         }
         i += next_lt;
     }
-    out
-        .lines()
+    out.lines()
         .map(|l| l.trim())
         .filter(|l| l.chars().count() > 40)
         .collect::<Vec<_>>()
@@ -230,14 +252,22 @@ pub async fn cmd_analyze(
     };
     let mut text = load_source(api, source).await?.trim().to_string();
     if text.chars().count() < 200 {
-        bail!("Got almost no article text. If it is a link, the site may block scripts: copy the article into a .txt file.");
+        bail!(
+            "Got almost no article text. If it is a link, the site may block scripts: copy the article into a .txt file."
+        );
     }
     let sample: Vec<char> = text.chars().take(5000).collect();
     let cjk = sample
         .iter()
-        .filter(|&&ch| ('\u{3040}'..='\u{9fff}').contains(&ch) || ('\u{ac00}'..='\u{d7af}').contains(&ch))
+        .filter(|&&ch| {
+            ('\u{3040}'..='\u{9fff}').contains(&ch) || ('\u{ac00}'..='\u{d7af}').contains(&ch)
+        })
         .count();
-    let limit = if !sample.is_empty() && (cjk as f64) > (sample.len() as f64) * 0.3 { 8000 } else { 30000 };
+    let limit = if !sample.is_empty() && (cjk as f64) > (sample.len() as f64) * 0.3 {
+        8000
+    } else {
+        30000
+    };
     let total_chars = text.chars().count();
     if total_chars > limit {
         eprintln!("(article is long: using the first {limit} of {total_chars} characters)");
@@ -261,7 +291,10 @@ pub async fn cmd_analyze(
 
     let out_dir = api.cfg.llm_home.join("analyses");
     fs::create_dir_all(&out_dir)?;
-    let out_path = out_dir.join(format!("analysis_{}.md", Local::now().format("%Y%m%d_%H%M%S")));
+    let out_path = out_dir.join(format!(
+        "analysis_{}.md",
+        Local::now().format("%Y%m%d_%H%M%S")
+    ));
     let src_disp = if source.starts_with("http") {
         source.to_string()
     } else {
@@ -269,7 +302,11 @@ pub async fn cmd_analyze(
             .map(|p| p.display().to_string())
             .unwrap_or_else(|_| source.to_string())
     };
-    let pps = stats.timings.get("predicted_per_second").and_then(|v| v.as_f64()).unwrap_or(0.0);
+    let pps = stats
+        .timings
+        .get("predicted_per_second")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(0.0);
     let content = format!(
         "# Analysis\n\nSource: {src_disp}\nModel: {model}\nSpeed: {pps:.1} tok/s, {:.0}s\n\n{answer}\n",
         stats.t_total

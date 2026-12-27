@@ -7,7 +7,7 @@
 
 use crate::api::{ApiClient, StreamEvent};
 use crate::install::{self, HfRepo, HfRepoFiles};
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use std::collections::HashSet;
 
 /// Snapshot of local hardware and installed models passed to the LLM advisor.
@@ -28,7 +28,12 @@ impl HardwareContext {
             parts.push(format!("GPU: {gpu}"));
         }
         if !self.installed_ids.is_empty() {
-            let list: Vec<&str> = self.installed_ids.iter().take(12).map(|s| s.as_str()).collect();
+            let list: Vec<&str> = self
+                .installed_ids
+                .iter()
+                .take(12)
+                .map(|s| s.as_str())
+                .collect();
             parts.push(format!("Already installed: {}", list.join(", ")));
         }
         if parts.is_empty() {
@@ -79,7 +84,10 @@ pub fn parse_search_queries(raw: &str, fallback_query: &str) -> Vec<String> {
         for item in arr {
             if let Some(s) = item.as_str() {
                 let s = s.trim();
-                if !s.is_empty() && s.len() <= 80 && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(s)) {
+                if !s.is_empty()
+                    && s.len() <= 80
+                    && !out.iter().any(|x: &String| x.eq_ignore_ascii_case(s))
+                {
                     out.push(s.to_string());
                     if out.len() >= 3 {
                         break;
@@ -511,11 +519,16 @@ mod tests {
 
     #[test]
     fn test_parse_search_queries_json_and_fences() {
-        let raw = "```json\n[\"Qwen2.5-Coder-7B\", \"Qwen3-8B\", \"DeepSeek-R1-Distill-Qwen-7B\"]\n```";
+        let raw =
+            "```json\n[\"Qwen2.5-Coder-7B\", \"Qwen3-8B\", \"DeepSeek-R1-Distill-Qwen-7B\"]\n```";
         let q = parse_search_queries(raw, "best 7b coding model");
         assert_eq!(
             q,
-            vec!["Qwen2.5-Coder-7B", "Qwen3-8B", "DeepSeek-R1-Distill-Qwen-7B"]
+            vec![
+                "Qwen2.5-Coder-7B",
+                "Qwen3-8B",
+                "DeepSeek-R1-Distill-Qwen-7B"
+            ]
         );
     }
 
@@ -538,13 +551,11 @@ mod tests {
 
     #[test]
     fn test_merge_hf_search_results_preserves_keyword_matches() {
-        let exact_kw = vec![
-            HfRepo {
-                id: "tcm/chinese-medicine-7b-gguf".into(),
-                downloads: 420,
-                has_vision_tag: false,
-            },
-        ];
+        let exact_kw = vec![HfRepo {
+            id: "tcm/chinese-medicine-7b-gguf".into(),
+            downloads: 420,
+            has_vision_tag: false,
+        }];
         let generic = (0..25)
             .map(|i| HfRepo {
                 id: format!("org/Qwen2.5-7B-Instruct-GGUF-{i}"),
