@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -58,12 +59,11 @@ fn write_private(path: &Path, text: &str) -> Result<()> {
     if let Some(dir) = path.parent() {
         fs::create_dir_all(dir)?;
     }
-    let mut f = fs::OpenOptions::new()
-        .write(true)
-        .create(true)
-        .truncate(true)
-        .mode(0o600)
-        .open(path)?;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let mut f = opts.open(path)?;
     f.write_all(text.as_bytes())?;
     Ok(())
 }
@@ -694,7 +694,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_hf_device_flow_polling_persistence_and_refresh() {
-        use std::os::unix::fs::PermissionsExt;
         use std::sync::atomic::{AtomicUsize, Ordering};
         use std::sync::Arc;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -757,8 +756,12 @@ mod tests {
         assert_eq!(stored.username.as_deref(), Some("alice_hf"));
         assert_eq!(connection_status(home), "Connected as @alice_hf");
 
-        let mode = std::fs::metadata(token_path(home)).unwrap().permissions().mode() & 0o777;
-        assert_eq!(mode, 0o600, "hf-token.json must be 0600");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(token_path(home)).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "hf-token.json must be 0600");
+        }
 
         let refreshed = refresh_stored_token(home, &base, "pub-client-1", "rt_1")
             .await
@@ -769,7 +772,6 @@ mod tests {
 
     #[tokio::test]
     async fn test_hf_rfc7591_dynamic_registration_and_pkce_flow() {
-        use std::os::unix::fs::PermissionsExt;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -826,8 +828,12 @@ mod tests {
             prepare_pkce_login(home, &base).await.unwrap();
         assert_eq!(client.client_id, "dyn_client_7591");
         assert!(auth_url.contains("code_challenge_method=S256"));
-        let client_mode = std::fs::metadata(client_path(home)).unwrap().permissions().mode() & 0o777;
-        assert_eq!(client_mode, 0o600);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let client_mode = std::fs::metadata(client_path(home)).unwrap().permissions().mode() & 0o777;
+            assert_eq!(client_mode, 0o600);
+        }
 
         // Simulate browser redirect to the loopback callback
         let redirect_uri = client.redirect_uri.clone().unwrap();

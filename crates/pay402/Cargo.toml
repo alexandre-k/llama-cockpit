@@ -1,7 +1,7 @@
 [package]
 name = "pay402"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 description = "Multi-protocol HTTP 402 (x402, L402, MPP, Cashu) client, pluggable wallets, and Ratatui TUI"
 license = "Apache-2.0"
 repository = "https://github.com/alexandre-k/llama-cockpit"

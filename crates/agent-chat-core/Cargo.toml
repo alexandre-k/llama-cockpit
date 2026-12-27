@@ -1,0 +1,15 @@
+[package]
+name = "agent-chat-core"
+version = "0.1.0"
+edition = "2024"
+description = "UI-independent chat assistant core: @agent mention parsing & autocomplete, session persistence, and Markdown export/import"
+license = "Apache-2.0"
+repository = "https://github.com/alexandre-k/llama-cockpit"
+keywords = ["chat", "agent", "mentions", "markdown", "llm"]
+categories = ["text-processing"]
+
+[dependencies]
+anyhow = "1.0"
+chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

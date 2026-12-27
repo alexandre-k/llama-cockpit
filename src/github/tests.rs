@@ -1,4 +1,5 @@
 use super::*;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -63,6 +64,7 @@ fn at(url: &str, client: Option<&str>, gh: &str) -> GitHub {
 fn fake_gh(c: &AppConfig, script: &str) -> String {
     let p = c.llm_home.join("gh");
     fs::write(&p, format!("#!/bin/sh\n{script}\n")).unwrap();
+    #[cfg(unix)]
     fs::set_permissions(&p, fs::Permissions::from_mode(0o700)).unwrap();
     p.display().to_string()
 }
@@ -84,6 +86,7 @@ async fn test_signs_in_publishes_and_updates_the_same_gist() {
     let address = format!("https://gist.githubusercontent.com/me/g1/raw/{FILE}");
     assert_eq!(identity::address(&c).as_deref(), Some(address.as_str()));
     assert!(is_published(&c));
+    #[cfg(unix)]
     assert_eq!(fs::metadata(token_path(&c)).unwrap().permissions().mode() & 0o777, 0o600);
 
     // A new key goes to the same gist, with the same sign-in.

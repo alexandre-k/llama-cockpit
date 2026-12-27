@@ -1,7 +1,7 @@
 [package]
 name = "mercari-mcp"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 description = "Independent MCP (Model Context Protocol) stdio server for Mercari Japan (jp.mercari.com) with RFC 9449 DPoP ES256 authentication"
 license = "Apache-2.0"
 

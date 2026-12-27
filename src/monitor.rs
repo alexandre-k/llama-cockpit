@@ -143,11 +143,11 @@ fn phase(slot: &Value, mode: &str) -> &'static str {
     if n_dec == 0 {
         return "reading";
     }
-    let gen = slot.get("generated").and_then(|v| v.as_str()).unwrap_or("");
-    if mode == "on" && !THINK_CLOSE.iter().any(|c| gen.contains(c)) {
+    let generated = slot.get("generated").and_then(|v| v.as_str()).unwrap_or("");
+    if mode == "on" && !THINK_CLOSE.iter().any(|c| generated.contains(c)) {
         return "thinking";
     }
-    if mode == "n/a" && THINK_OPEN.iter().any(|o| gen.contains(o)) && !THINK_CLOSE.iter().any(|c| gen.contains(c)) {
+    if mode == "n/a" && THINK_OPEN.iter().any(|o| generated.contains(o)) && !THINK_CLOSE.iter().any(|c| generated.contains(c)) {
         return "thinking";
     }
     "answering"
@@ -628,7 +628,7 @@ impl MonitorCollector {
 
                 let params = s.get("params").unwrap_or(&Value::Null);
                 let prompt = s.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
-                let gen = s.get("generated").and_then(|v| v.as_str()).unwrap_or("");
+                let generated = s.get("generated").and_then(|v| v.as_str()).unwrap_or("");
                 let mode = thinking_mode(params, prompt);
                 let ph = phase(&s, mode);
                 let (sender, elapsed_s) = if let Some(q) = asking.first() {
@@ -651,11 +651,11 @@ impl MonitorCollector {
                 let images = media_count(ask);
                 let stripped = self.tag_re.replace_all(ask, " ");
                 let question = show::one_line(&stripped, 90);
-                let latest_snippet = if !gen.is_empty() {
+                let latest_snippet = if !generated.is_empty() {
                     let tail = if ph == "answering" {
-                        gen.rsplit("</think>").next().unwrap_or(gen)
+                        generated.rsplit("</think>").next().unwrap_or(generated)
                     } else {
-                        gen
+                        generated
                     };
                     let joined = tail.split_whitespace().collect::<Vec<_>>().join(" ");
                     let jc: Vec<char> = joined.chars().collect();
@@ -811,18 +811,22 @@ fn dir_size(path: &Path) -> u64 {
 }
 
 fn disk_usage(path: &Path) -> Option<(u64, u64, u64)> {
-    let c_path = std::ffi::CString::new(path.to_string_lossy().as_bytes()).ok()?;
-    unsafe {
-        let mut st: libc::statvfs = std::mem::zeroed();
-        if libc::statvfs(c_path.as_ptr(), &mut st) == 0 {
-            let total = (st.f_blocks as u64).saturating_mul(st.f_frsize as u64);
-            let free = (st.f_bavail as u64).saturating_mul(st.f_frsize as u64);
-            let used = total.saturating_sub((st.f_bfree as u64).saturating_mul(st.f_frsize as u64));
-            Some((total, used, free))
-        } else {
-            None
+    #[cfg(unix)]
+    {
+        let c_path = std::ffi::CString::new(path.to_string_lossy().as_bytes()).ok()?;
+        unsafe {
+            let mut st: libc::statvfs = std::mem::zeroed();
+            if libc::statvfs(c_path.as_ptr(), &mut st) == 0 {
+                let total = (st.f_blocks as u64).saturating_mul(st.f_frsize as u64);
+                let free = (st.f_bavail as u64).saturating_mul(st.f_frsize as u64);
+                let used = total.saturating_sub((st.f_bfree as u64).saturating_mul(st.f_frsize as u64));
+                return Some((total, used, free));
+            }
         }
     }
+    #[cfg(not(unix))]
+    let _ = path;
+    None
 }
 
 async fn load_report(api: &ApiClient, mid: &str, cache: &mut HashMap<String, LoadReport>) -> LoadReport {
@@ -1018,7 +1022,7 @@ pub async fn cmd_monitor(api: &ApiClient, once: bool) -> Result<()> {
                         }
                         let params = s.get("params").unwrap_or(&Value::Null);
                         let prompt = s.get("prompt").and_then(|v| v.as_str()).unwrap_or("");
-                        let gen = s.get("generated").and_then(|v| v.as_str()).unwrap_or("");
+                        let generated = s.get("generated").and_then(|v| v.as_str()).unwrap_or("");
                         let mode = thinking_mode(params, prompt);
                         let ph = phase(&s, mode);
                         let (src, el_s) = if let Some(q) = asking.first() {
@@ -1059,8 +1063,8 @@ pub async fn cmd_monitor(api: &ApiClient, once: bool) -> Result<()> {
                         let img_s = if imgs > 0 { format!(" (+{imgs} image{})", if imgs > 1 { "s" } else { "" }) } else { String::new() };
                         let turn_s = if turns > 1 { format!(" {d}· turn {turns} of the conversation{o}") } else { String::new() };
                         lines.push(format!("Question {d}{}{o}{img_s}{turn_s}", show::one_line(&stripped, 90)));
-                        if !gen.is_empty() {
-                            let tail = if ph == "answering" { gen.rsplit("</think>").next().unwrap_or(gen) } else { gen };
+                        if !generated.is_empty() {
+                            let tail = if ph == "answering" { generated.rsplit("</think>").next().unwrap_or(generated) } else { generated };
                             let joined = tail.split_whitespace().collect::<Vec<_>>().join(" ");
                             let jc: Vec<char> = joined.chars().collect();
                             let last_words: String = jc.iter().skip(jc.len().saturating_sub(95)).collect();

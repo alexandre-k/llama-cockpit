@@ -696,14 +696,14 @@ pub fn fmt_opt_num(n: Option<u64>) -> String {
 }
 
 fn term_cols() -> usize {
+    #[cfg(unix)]
     unsafe {
         let mut ws: libc::winsize = std::mem::zeroed();
         if libc::ioctl(libc::STDERR_FILENO, libc::TIOCGWINSZ, &mut ws) == 0 && ws.ws_col > 1 {
-            ws.ws_col as usize
-        } else {
-            80
+            return ws.ws_col as usize;
         }
     }
+    80
 }
 
 pub struct StatusLine {
@@ -775,9 +775,9 @@ fn format_summary_inner(stats: &RunStats, compact: bool, tty: bool) -> String {
     let cache_n = tm.get("cache_n").and_then(|v| v.as_u64()).unwrap_or(0);
     let prompt_n = tm.get("prompt_n").and_then(|v| v.as_u64()).unwrap_or(0);
     let prompt = cache_n + prompt_n;
-    let gen = tm.get("predicted_n").and_then(|v| v.as_u64()).unwrap_or(0);
+    let generated = tm.get("predicted_n").and_then(|v| v.as_u64()).unwrap_or(0);
     let think = stats.think_tokens;
-    let used = prompt + gen;
+    let used = prompt + generated;
     let tot = stats.info.n_ctx;
     let mx = stats.info.n_ctx_train;
     let left = tot.map(|t| t.saturating_sub(used));
@@ -804,7 +804,7 @@ fn format_summary_inner(stats: &RunStats, compact: bool, tty: bool) -> String {
             ),
             _ => format!(" · context {}/?", fmt_num(used)),
         };
-        return format!("{dim}  [{} tok @ {pps:.1} tok/s{th_part}{ctx_part}]{off}{warn}", fmt_num(gen));
+        return format!("{dim}  [{} tok @ {pps:.1} tok/s{th_part}{ctx_part}]{off}{warn}", fmt_num(generated));
     }
 
     let model_val = match (stats.info.n_params, stats.info.size) {
@@ -824,8 +824,8 @@ fn format_summary_inner(stats: &RunStats, compact: bool, tty: bool) -> String {
     );
     let write_val = format!(
         "{} tokens{} at {pps:.1} tok/s, {:.0}s",
-        fmt_num(gen),
-        if think > 0 { format!(" ({} thinking + {} answer)", fmt_num(think), fmt_num(gen.saturating_sub(think))) } else { String::new() },
+        fmt_num(generated),
+        if think > 0 { format!(" ({} thinking + {} answer)", fmt_num(think), fmt_num(generated.saturating_sub(think))) } else { String::new() },
         g_ms / 1000.0
     );
     let ctx_val = match (tot, left) {

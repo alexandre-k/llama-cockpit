@@ -11,6 +11,7 @@ use serde_json::Value;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
 use std::net::{TcpStream, ToSocketAddrs};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -26,24 +27,53 @@ fn http_client() -> Client {
 }
 
 fn have(cmd: &str) -> bool {
-    Command::new("sh")
-        .args(["-c", &format!("command -v {cmd} >/dev/null 2>&1")])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+    #[cfg(unix)]
+    {
+        Command::new("sh")
+            .args(["-c", &format!("command -v {cmd} >/dev/null 2>&1")])
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
+    #[cfg(not(unix))]
+    {
+        Command::new("where")
+            .arg(cmd)
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false)
+    }
 }
 
 pub fn free_gb(path: &Path) -> u64 {
-    let c_path = std::ffi::CString::new(path.to_string_lossy().as_bytes()).ok();
-    let Some(cp) = c_path else { return 0 };
-    unsafe {
-        let mut st: libc::statvfs = std::mem::zeroed();
-        if libc::statvfs(cp.as_ptr(), &mut st) == 0 {
-            let bytes = (st.f_bavail as u128) * (st.f_frsize as u128);
-            (bytes / (1024 * 1024 * 1024)) as u64
-        } else {
-            0
+    #[cfg(unix)]
+    {
+        let c_path = std::ffi::CString::new(path.to_string_lossy().as_bytes()).ok();
+        let Some(cp) = c_path else { return 0 };
+        unsafe {
+            let mut st: libc::statvfs = std::mem::zeroed();
+            if libc::statvfs(cp.as_ptr(), &mut st) == 0 {
+                let bytes = (st.f_bavail as u128) * (st.f_frsize as u128);
+                return (bytes / (1024 * 1024 * 1024)) as u64;
+            }
         }
+        0
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        100
+    }
+}
+
+fn is_root_user() -> bool {
+    #[cfg(unix)]
+    {
+        unsafe { libc::geteuid() == 0 }
+    }
+    #[cfg(not(unix))]
+    {
+        false
     }
 }
 
@@ -597,7 +627,7 @@ pub async fn run_install_progress(
     if update && port_open(cfg.port) {
         bail!("llama-swap is running. Stop it first, or use Start with --update.");
     }
-    if unsafe { libc::geteuid() } == 0 {
+    if is_root_user() {
         bail!("Run as your normal user.");
     }
     let gb = free_gb(&cfg.home_dir);
@@ -958,6 +988,7 @@ fn unpack_single_binary(tgz: &Path, bin_name: &str, dest_path: &Path) -> Result<
                 fs::create_dir_all(p)?;
             }
             entry.unpack(dest_path)?;
+            #[cfg(unix)]
             fs::set_permissions(dest_path, fs::Permissions::from_mode(0o755))?;
             return Ok(());
         }
@@ -1090,7 +1121,7 @@ pub async fn cmd_install(cfg: &AppConfig, update: bool) -> Result<()> {
     if update && port_open(cfg.port) {
         bail!("llama-swap is running. Stop it (Ctrl+C in its terminal) first, or use: llm start --update");
     }
-    if unsafe { libc::geteuid() } == 0 {
+    if is_root_user() {
         bail!("Run as your normal user.");
     }
     let gb = free_gb(&cfg.home_dir);
@@ -1198,6 +1229,7 @@ pub async fn cmd_start(cfg: &AppConfig, update: bool) -> Result<()> {
             }
         }
         _ = tokio::signal::ctrl_c() => {
+            #[cfg(unix)]
             if let Some(pid) = child.id() {
                 unsafe { libc::kill(pid as i32, libc::SIGTERM); }
             }
@@ -1558,7 +1590,8 @@ mod tests {
         let hf_srv = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let hf_addr = hf_srv.local_addr().unwrap();
         let hf_url = format!("http://{hf_addr}");
-        std::env::set_var("LLM_TEST_HF", &hf_url);
+        // SAFETY: test-only env var for the mock HF endpoint; no concurrent readers in this test.
+        unsafe { std::env::set_var("LLM_TEST_HF", &hf_url); }
 
         let hf_saw_auth = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let hf_saw_auth_c = hf_saw_auth.clone();

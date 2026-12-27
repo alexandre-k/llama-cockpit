@@ -1,120 +1,34 @@
-//! UI-independent chat session persistence and Markdown export/import.
+//! UI-independent chat session persistence and Markdown export/import,
+//! backed by `agent-chat-core` with `MercariChatMeta` for Mercari card recovery.
 
 use crate::mercari::MercariProductCard;
-use crate::text::{truncate_display, wrap_text};
-use chrono::Local;
+pub use agent_chat_core::{
+    append_chat_history_markdown, save_chat_session_snapshot, ChatMessage, ChatRole,
+    MarkdownSection,
+};
 use serde::{Deserialize, Serialize};
-use serde_json::{json, Value};
-use std::fs::{self, OpenOptions};
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub enum ChatRole {
-    User,
-    Reasoning,
-    Assistant,
-    Notice,
-    Error,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ChatMessage {
-    pub role: ChatRole,
-    pub content: String,
-}
-
-/// Format text nicely for human reading & `grep`: wrap prose at 88 cols while keeping URLs intact.
-pub fn format_chat_markdown_lines(content: &str) -> Vec<String> {
-    let mut out = Vec::new();
-    for raw_line in content.lines() {
-        let trimmed = raw_line.trim_end();
-        if trimmed.is_empty() {
-            out.push(String::new());
-        } else if trimmed.contains("http://") || trimmed.contains("https://") {
-            out.push(trimmed.to_string());
-        } else {
-            for wrapped in wrap_text(trimmed, 88) {
-                out.push(wrapped);
-            }
-        }
-    }
-    out
-}
-
-/// Append a chat message to `~/llm/chats/chat_YYYYMMDD_HHMMSS.md` for easy grepping.
-pub fn append_chat_history_markdown(
-    llm_home: &Path,
-    path_opt: &mut Option<PathBuf>,
-    speaker: &str,
-    content: &str,
-) {
-    let dir = llm_home.join("chats");
-    if fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let path = path_opt.get_or_insert_with(|| {
-        dir.join(format!("chat_{}.md", Local::now().format("%Y%m%d_%H%M%S")))
-    });
-    let Ok(mut file) = OpenOptions::new().create(true).append(true).open(path) else {
-        return;
-    };
-    let ts = Local::now().format("%Y-%m-%d %H:%M:%S");
-    let _ = writeln!(file, "## [{ts}] {speaker}");
-    for line in format_chat_markdown_lines(content) {
-        let _ = writeln!(file, "{line}");
-    }
-    let _ = writeln!(file);
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SavedChatSession {
-    pub model: String,
-    pub log_path: PathBuf,
-    pub scroll_from_bottom: usize,
-    pub history: Vec<ChatMessage>,
-    pub api_messages: Vec<Value>,
-    pub updated_at: String,
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct MercariChatMeta {
     #[serde(default)]
     pub mercari_cards: Vec<MercariProductCard>,
 }
 
-impl SavedChatSession {
-    pub fn preview(&self) -> String {
-        let first_user = self
-            .history
-            .iter()
-            .find(|m| matches!(m.role, ChatRole::User))
-            .map(|m| m.content.replace('\n', " "))
-            .unwrap_or_else(|| "(empty)".to_string());
-        let model_lbl = if self.model.is_empty() {
-            "default".to_string()
-        } else {
-            self.model.clone()
-        };
-        format!(
-            "[{}] {} ({} msgs) — {}",
-            self.updated_at,
-            model_lbl,
-            self.history.len(),
-            truncate_display(&first_user, 48)
-        )
-    }
-}
+pub type SavedChatSession = agent_chat_core::SavedChatSession<MercariChatMeta>;
 
-/// Persist a `SavedChatSession` snapshot as JSON alongside its Markdown log.
-pub fn save_chat_session_snapshot(llm_home: &Path, snap: &SavedChatSession) {
-    if snap.history.is_empty() {
-        return;
+fn mercari_markdown_sections(mercari_cards: &[MercariProductCard]) -> Vec<MarkdownSection> {
+    if mercari_cards.is_empty() {
+        return Vec::new();
     }
-    let dir = llm_home.join("chats");
-    if fs::create_dir_all(&dir).is_err() {
-        return;
-    }
-    let json_path = snap.log_path.with_extension("json");
-    if let Ok(raw) = serde_json::to_string_pretty(snap) {
-        let _ = fs::write(&json_path, raw);
-    }
+    let lines = mercari_cards
+        .iter()
+        .map(|c| format!("- [{}]({}) — ¥{} ({})", c.name, c.url, c.price, c.condition))
+        .collect();
+    vec![MarkdownSection {
+        heading: "Mercari Listings".to_string(),
+        lines,
+    }]
 }
 
 /// Render a conversation (including reasoning details, notices, and Mercari cards) as Markdown.
@@ -123,59 +37,8 @@ pub fn render_chat_markdown_from_messages(
     history: &[ChatMessage],
     mercari_cards: &[MercariProductCard],
 ) -> String {
-    let mut out = String::new();
-    let ts = Local::now().format("%Y-%m-%d %H:%M:%S");
-    let model_lbl = if model.is_empty() { "default" } else { model };
-    out.push_str(&format!("# Chat Export ({ts})\n\n"));
-    out.push_str(&format!("- **Model:** `{model_lbl}`\n\n"));
-
-    for msg in history {
-        match msg.role {
-            ChatRole::User => {
-                out.push_str("## you\n\n");
-                for line in format_chat_markdown_lines(&msg.content) {
-                    out.push_str(&line);
-                    out.push('\n');
-                }
-                out.push('\n');
-            }
-            ChatRole::Reasoning => {
-                out.push_str("<details>\n<summary>Details / Reasoning</summary>\n\n");
-                for line in format_chat_markdown_lines(&msg.content) {
-                    out.push_str(&line);
-                    out.push('\n');
-                }
-                out.push_str("\n</details>\n\n");
-            }
-            ChatRole::Assistant => {
-                out.push_str(&format!("## {model_lbl}\n\n"));
-                for line in format_chat_markdown_lines(&msg.content) {
-                    out.push_str(&line);
-                    out.push('\n');
-                }
-                out.push('\n');
-            }
-            ChatRole::Notice => {
-                out.push_str(&format!("> *Notice:* {}\n\n", msg.content.replace('\n', " ")));
-            }
-            ChatRole::Error => {
-                out.push_str(&format!("> **Error:** {}\n\n", msg.content.replace('\n', " ")));
-            }
-        }
-    }
-
-    if !mercari_cards.is_empty() {
-        out.push_str("## Mercari Listings\n\n");
-        for c in mercari_cards {
-            out.push_str(&format!(
-                "- [{}]({}) — ¥{} ({})\n",
-                c.name, c.url, c.price, c.condition
-            ));
-        }
-        out.push('\n');
-    }
-
-    out
+    let sections = mercari_markdown_sections(mercari_cards);
+    agent_chat_core::render_chat_markdown_from_messages(model, history, &sections)
 }
 
 /// Export a conversation to a Markdown file in `~/llm/chats/` (or a custom path).
@@ -185,133 +48,15 @@ pub fn export_chat_markdown_messages(
     history: &[ChatMessage],
     mercari_cards: &[MercariProductCard],
     custom_path: Option<&str>,
-) -> anyhow::Result<PathBuf> {
-    if history.is_empty() {
-        anyhow::bail!("Nothing to export yet.");
-    }
-    let chats_dir = llm_home.join("chats");
-    fs::create_dir_all(&chats_dir)?;
-
-    let target = match custom_path.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(raw) => {
-            let p = PathBuf::from(raw);
-            let mut resolved = if p.is_absolute() {
-                p
-            } else {
-                chats_dir.join(p)
-            };
-            if resolved.extension().is_none() {
-                resolved.set_extension("md");
-            }
-            resolved
-        }
-        None => chats_dir.join(format!("export_{}.md", Local::now().format("%Y%m%d_%H%M%S"))),
-    };
-
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let md = render_chat_markdown_from_messages(model, history, mercari_cards);
-    fs::write(&target, md)?;
-    Ok(target)
+) -> anyhow::Result<std::path::PathBuf> {
+    let sections = mercari_markdown_sections(mercari_cards);
+    agent_chat_core::export_chat_markdown_messages(llm_home, model, history, &sections, custom_path)
 }
 
 pub fn parse_chat_markdown_session(md_path: &Path) -> Option<SavedChatSession> {
-    let raw = fs::read_to_string(md_path).ok()?;
-    let mut history = Vec::new();
-    let mut api_messages = Vec::new();
-    let mut last_ts = String::new();
-    let mut last_model = String::new();
-    let mut cur_speaker: Option<String> = None;
-    let mut cur_body = String::new();
-
-    let flush = |speaker_opt: &mut Option<String>,
-                 body: &mut String,
-                 history: &mut Vec<ChatMessage>,
-                 api_messages: &mut Vec<Value>,
-                 last_model: &mut String| {
-        let Some(speaker) = speaker_opt.take() else {
-            return;
-        };
-        let content = body.trim().to_string();
-        body.clear();
-        if content.is_empty() {
-            return;
-        }
-        if speaker == "you" {
-            history.push(ChatMessage {
-                role: ChatRole::User,
-                content: content.clone(),
-            });
-            api_messages.push(json!({"role": "user", "content": content}));
-        } else {
-            if !speaker.starts_with("doctor") {
-                *last_model = speaker;
-            }
-            history.push(ChatMessage {
-                role: ChatRole::Assistant,
-                content: content.clone(),
-            });
-            api_messages.push(json!({"role": "assistant", "content": content}));
-        }
-    };
-
-    for line in raw.lines() {
-        if let Some(rest) = line.strip_prefix("## [") {
-            if let Some(close) = rest.find(']') {
-                flush(
-                    &mut cur_speaker,
-                    &mut cur_body,
-                    &mut history,
-                    &mut api_messages,
-                    &mut last_model,
-                );
-                let ts = rest[..close].trim();
-                if ts.len() >= 16 {
-                    last_ts = ts[..16].to_string();
-                } else if !ts.is_empty() {
-                    last_ts = ts.to_string();
-                }
-                cur_speaker = Some(rest[close + 1..].trim().to_string());
-                continue;
-            }
-        }
-        if cur_speaker.is_some() {
-            if !cur_body.is_empty() {
-                cur_body.push('\n');
-            }
-            cur_body.push_str(line);
-        }
-    }
-    flush(
-        &mut cur_speaker,
-        &mut cur_body,
-        &mut history,
-        &mut api_messages,
-        &mut last_model,
-    );
-
-    if history.is_empty() {
-        return None;
-    }
-
-    Some(SavedChatSession {
-        model: last_model,
-        log_path: md_path.to_path_buf(),
-        scroll_from_bottom: 0,
-        mercari_cards: extract_mercari_cards_from_history(&history),
-        history,
-        api_messages,
-        updated_at: if last_ts.is_empty() {
-            md_path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("saved")
-                .to_string()
-        } else {
-            last_ts
-        },
-    })
+    let mut snap = agent_chat_core::parse_chat_markdown_session::<MercariChatMeta>(md_path)?;
+    snap.extra.mercari_cards = extract_mercari_cards_from_history(&snap.history);
+    Some(snap)
 }
 
 /// Fallback parser for older saved chats that have `Verified jp.mercari.com listings` in assistant text
@@ -405,42 +150,10 @@ pub fn extract_mercari_cards_from_history(history: &[ChatMessage]) -> Vec<Mercar
 }
 
 pub fn list_saved_chat_sessions(llm_home: &Path) -> Vec<SavedChatSession> {
-    let dir = llm_home.join("chats");
-    let Ok(entries) = fs::read_dir(&dir) else {
-        return Vec::new();
-    };
-    let mut by_stem: std::collections::BTreeMap<String, (Option<PathBuf>, Option<PathBuf>)> =
-        std::collections::BTreeMap::new();
-    for p in entries.flatten().map(|e| e.path()) {
-        let Some(stem) = p.file_stem().and_then(|s| s.to_str()).map(|s| s.to_string()) else {
-            continue;
-        };
-        match p.extension().and_then(|s| s.to_str()) {
-            Some("json") => {
-                by_stem.entry(stem).or_default().0 = Some(p);
-            }
-            Some("md") => {
-                by_stem.entry(stem).or_default().1 = Some(p);
-            }
-            _ => {}
-        }
-    }
-
-    let mut out = Vec::new();
-    // Filename format `chat_YYYYMMDD_HHMMSS` sorts chronologically; iterate in reverse for newest first.
-    for (_, (json_opt, md_opt)) in by_stem.into_iter().rev().take(40) {
-        if let Some(jp) = json_opt {
-            if let Ok(raw) = fs::read_to_string(&jp) {
-                if let Ok(s) = serde_json::from_str::<SavedChatSession>(&raw) {
-                    out.push(s);
-                    continue;
-                }
-            }
-        }
-        if let Some(mp) = md_opt {
-            if let Some(s) = parse_chat_markdown_session(&mp) {
-                out.push(s);
-            }
+    let mut out = agent_chat_core::list_saved_chat_sessions::<MercariChatMeta>(llm_home);
+    for s in &mut out {
+        if s.extra.mercari_cards.is_empty() {
+            s.extra.mercari_cards = extract_mercari_cards_from_history(&s.history);
         }
     }
     out
@@ -453,6 +166,7 @@ pub fn load_latest_chat_session(llm_home: &Path) -> Option<SavedChatSession> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
     fn test_parse_and_list_markdown_chat_history_utf8() {
@@ -471,17 +185,6 @@ mod tests {
         assert!(sessions[0].preview().contains("頭痛"));
 
         let _ = fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn test_format_chat_markdown_lines_wraps_prose_and_preserves_urls() {
-        let long_prose = "This is a fairly long sentence that should be wrapped nicely so that it is easy for humans to read and grep in ~/llm/chats without super long lines.";
-        let url = "   https://jp.mercari.com/item/m123456789012345678901234567890123456789012345678901234567890";
-        let input = format!("{long_prose}\n{url}");
-        let lines = format_chat_markdown_lines(&input);
-        assert!(lines.len() >= 3);
-        assert!(lines[0].chars().count() <= 88);
-        assert_eq!(lines.last().unwrap(), url);
     }
 
     #[test]

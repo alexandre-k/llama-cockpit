@@ -19,6 +19,7 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::fs;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -172,7 +173,11 @@ pub fn write_private(path: &Path, text: &str) -> Result<()> {
     }
     let new = path.with_extension("new");
     let _ = fs::remove_file(&new);
-    let mut f = fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&new)?;
+    let mut opts = fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    opts.mode(0o600);
+    let mut f = opts.open(&new)?;
     writeln!(f, "{text}")?;
     f.sync_all()?;
     fs::rename(&new, path)?;
@@ -216,13 +221,19 @@ impl Signer {
             return Ok(None);
         }
         let path = secret_path(home);
-        let mode = match fs::metadata(&path) {
-            Ok(m) => m.permissions().mode(),
+        let meta = match fs::metadata(&path) {
+            Ok(m) => m,
             Err(_) => bail!("There is no agent key yet. Make one with: llm agent identity new"),
         };
-        if mode & 0o077 != 0 {
-            bail!("Others can read {}. Run: chmod 600 {}", path.display(), path.display());
+        #[cfg(unix)]
+        {
+            let mode = meta.permissions().mode();
+            if mode & 0o077 != 0 {
+                bail!("Others can read {}. Run: chmod 600 {}", path.display(), path.display());
+            }
         }
+        #[cfg(not(unix))]
+        let _ = meta;
         let agent = address(home).ok_or_else(|| anyhow!("Your public key isn't published yet: llm agent identity publish"))?;
         check_address(&agent)?;
         let jwk: Value = serde_json::from_str(&fs::read_to_string(&path)?).map_err(|_| anyhow!("{} is not a key", path.display()))?;

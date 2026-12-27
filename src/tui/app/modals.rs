@@ -585,14 +585,19 @@ impl App {
                         }
                     }
                     KeyCode::Tab => {
-                        let ac = chat_autocomplete_candidates(self.chat.input.value());
+                        let raw = self.chat.input.value().to_string();
+                        let ac = chat_autocomplete_candidates(&raw);
                         if let Some((cmd, _)) = ac.first() {
-                            let completed = if *cmd == "@mercari" || *cmd == "@doctor" {
-                                format!("{cmd} ")
+                            if let Some(q) = agent_chat_core::find_active_mention_query(&raw, raw.len()) {
+                                let mut completed = String::with_capacity(raw.len() + cmd.len() + 1);
+                                completed.push_str(&raw[..q.start]);
+                                completed.push_str(cmd);
+                                completed.push(' ');
+                                completed.push_str(&raw[q.end..]);
+                                self.chat.input.set_value(&completed);
                             } else {
-                                cmd.to_string()
-                            };
-                            self.chat.input.set_value(&completed);
+                                self.chat.input.set_value(cmd);
+                            }
                         }
                     }
                     KeyCode::Backspace => self.chat.input.backspace(),
@@ -750,9 +755,12 @@ impl App {
             KeyCode::Char('x') => {
                 if self.has_owned_server() {
                     if let Some(ref mut child) = self.server_child {
+                        #[cfg(unix)]
                         if let Some(pid) = child.id() {
                             unsafe { libc::kill(pid as i32, libc::SIGTERM); }
                         }
+                        #[cfg(not(unix))]
+                        let _ = child.start_kill();
                     }
                     self.dashboard.push_log("Sending SIGTERM to llama-swap...".into());
                     self.toast("Stopping llama-swap...", ToastKind::Info);

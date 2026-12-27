@@ -58,6 +58,7 @@ fn test_the_private_key_is_private() {
     create(&c).unwrap();
     let secret: Value = serde_json::from_str(&fs::read_to_string(secret_path(&c)).unwrap()).unwrap();
     let d = secret["d"].as_str().unwrap();
+    #[cfg(unix)]
     assert_eq!(fs::metadata(secret_path(&c)).unwrap().permissions().mode() & 0o777, 0o600);
     assert!(!fs::read_to_string(public_path(&c)).unwrap().contains(d));
 
@@ -68,8 +69,11 @@ fn test_the_private_key_is_private() {
     let public: Value = serde_json::from_str(&fs::read_to_string(public_path(&c)).unwrap()).unwrap();
     assert!(s.listed(&public) && !s.listed(&json!({"keys": []})));
 
-    fs::set_permissions(secret_path(&c), fs::Permissions::from_mode(0o644)).unwrap();
-    assert!(Signer::load(&c, Signing::On).unwrap_err().to_string().contains("chmod 600"));
+    #[cfg(unix)]
+    {
+        fs::set_permissions(secret_path(&c), fs::Permissions::from_mode(0o644)).unwrap();
+        assert!(Signer::load(&c, Signing::On).unwrap_err().to_string().contains("chmod 600"));
+    }
     fs::remove_dir_all(&c).unwrap();
 }
 

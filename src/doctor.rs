@@ -28,49 +28,30 @@ impl DoctorModelSelection {
     }
 }
 
-fn find_doctor_token_span(raw: &str) -> Option<(usize, usize)> {
-    let lower = raw.to_ascii_lowercase();
-    let mut search_from = 0;
-    while let Some(rel) = lower[search_from..].find("@doctor") {
-        let start = search_from + rel;
-        let end = start + "@doctor".len();
-        let before_ok = start == 0
-            || raw[..start]
-                .chars()
-                .next_back()
-                .map(|c| c.is_whitespace())
-                .unwrap_or(true);
-        let after_ok = end == raw.len()
-            || raw[end..]
-                .chars()
-                .next()
-                .map(|c| c.is_whitespace())
-                .unwrap_or(true);
-        if before_ok && after_ok {
-            return Some((start, end));
-        }
-        search_from = end;
-    }
-    None
+fn doctor_targets() -> [agent_chat_core::MentionTarget; 1] {
+    [agent_chat_core::MentionTarget::new(
+        "doctor",
+        "Doctor",
+        "Ask Ayurveda & Chinese medicine models",
+    )]
 }
 
 /// Return `true` if `raw` contains the `@doctor` mention token.
 pub fn has_doctor_mention(raw: &str) -> bool {
-    find_doctor_token_span(raw).is_some()
+    !agent_chat_core::parse_agent_mentions(raw, &doctor_targets())
+        .matched
+        .is_empty()
 }
 
 /// If `raw` contains `@doctor <question>`, return `Some(question)`.
 pub fn extract_doctor_query(raw: &str) -> Option<String> {
-    let (start, end) = find_doctor_token_span(raw)?;
-    let before = raw[..start].trim();
-    let after = raw[end..].trim();
-    let combined = match (before.is_empty(), after.is_empty()) {
-        (true, true) => return None,
-        (true, false) => after.to_string(),
-        (false, true) => before.to_string(),
-        (false, false) => format!("{before} {after}"),
-    };
-    Some(combined)
+    let targets = doctor_targets();
+    let parsed = agent_chat_core::parse_agent_mentions(raw, &targets);
+    if parsed.matched.is_empty() || parsed.stripped_text.is_empty() {
+        None
+    } else {
+        Some(parsed.stripped_text)
+    }
 }
 
 fn is_ayurveda_model(id: &str, file: &str) -> bool {

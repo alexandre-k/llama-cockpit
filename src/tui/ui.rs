@@ -344,7 +344,7 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
                     Span::styled("▏", Style::default().fg(ACCENT)),
                 ]),
             ];
-            if let Some(ref e) = error {
+            if let Some(e) = error {
                 lines.push(Line::from(""));
                 lines.push(Line::from(Span::styled(e.clone(), Style::default().fg(ERR))));
             }
@@ -379,7 +379,7 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
                     "Fetching recent ggml-org/llama.cpp releases from GitHub...",
                     Style::default().fg(MUTED),
                 )));
-            } else if let Some(ref e) = error {
+            } else if let Some(e) = error {
                 lines.push(Line::from(Span::styled(
                     format!("Error: {e}"),
                     Style::default().fg(ERR),

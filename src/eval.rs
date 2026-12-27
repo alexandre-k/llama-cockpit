@@ -6,6 +6,7 @@ use serde_json::{json, Value};
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::unix::process::ExitStatusExt;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -275,6 +276,7 @@ async fn run_python_tests(code: &str, tests: &[&str]) -> (usize, usize, String) 
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .kill_on_drop(true);
+        #[cfg(unix)]
         unsafe {
             cmd.pre_exec(|| {
                 let cpu = libc::rlimit { rlim_cur: 10, rlim_max: 10 };
@@ -294,7 +296,10 @@ async fn run_python_tests(code: &str, tests: &[&str]) -> (usize, usize, String) 
                 Ok(Err(e)) => (false, false, e.to_string()),
                 Ok(Ok(out)) => {
                     let ok = out.status.success();
+                    #[cfg(unix)]
                     let killed = out.status.signal().is_some();
+                    #[cfg(not(unix))]
+                    let killed = false;
                     let stderr = String::from_utf8_lossy(&out.stderr);
                     let last = stderr
                         .trim()

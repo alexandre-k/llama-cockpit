@@ -1,7 +1,7 @@
 [package]
 name = "hf-oauth"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 description = "Hugging Face OAuth 2.0 Device Code & PKCE (RFC 7591) login and zero-friction token resolution"
 license = "Apache-2.0"
 repository = "https://github.com/alexandre-k/llama-cockpit"

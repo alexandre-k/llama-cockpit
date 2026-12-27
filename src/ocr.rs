@@ -205,7 +205,7 @@ fn find_columns(im: &DynamicImage) -> Vec<f64> {
     let mut mid: Vec<f64> = busy
         .iter()
         .zip(xs.iter())
-        .filter(|(_, &x)| x > 0.1 && x < 0.9)
+        .filter(|&(_, &x)| x > 0.1 && x < 0.9)
         .map(|(&b, _)| b)
         .collect();
     if mid.is_empty() {

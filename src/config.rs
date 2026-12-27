@@ -4,6 +4,7 @@ use regex::Regex;
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io::IsTerminal;
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
@@ -292,6 +293,7 @@ impl AppConfig {
         let alnum: String = b64.chars().filter(|c| c.is_ascii_alphanumeric()).collect();
         let key = format!("sk-{alnum}");
         fs::write(&self.key_file, format!("{key}\n"))?;
+        #[cfg(unix)]
         fs::set_permissions(&self.key_file, fs::Permissions::from_mode(0o600))?;
         Ok(key)
     }

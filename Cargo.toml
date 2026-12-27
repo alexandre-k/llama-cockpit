@@ -1,11 +1,11 @@
 [workspace]
-members = [".", "crates/mercari-mcp", "crates/pay402", "crates/agent-guardrails", "crates/hf-oauth", "crates/agent-identity"]
+members = [".", "crates/mercari-mcp", "crates/pay402", "crates/agent-guardrails", "crates/hf-oauth", "crates/agent-identity", "crates/agent-chat-core"]
 resolver = "2"
 
 [package]
 name = "llama-cockpit"
 version = "0.1.0"
-edition = "2021"
+edition = "2024"
 description = "Single-binary Rust CLI & Ratatui TUI cockpit for local LLMs powered by llama.cpp (CUDA) and llama-swap"
 license = "Apache-2.0"
 repository = "https://github.com/alexandre-k/llama-cockpit"
@@ -22,6 +22,7 @@ default = ["tui"]
 tui = ["dep:ratatui", "dep:crossterm", "pay402/tui"]
 
 [dependencies]
+agent-chat-core = { path = "crates/agent-chat-core" }
 agent-guardrails = { path = "crates/agent-guardrails" }
 agent-identity = { path = "crates/agent-identity" }
 anyhow = "1.0"

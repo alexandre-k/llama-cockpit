@@ -2,7 +2,10 @@ use crate::api::{fmt_num, RunStats};
 pub use crate::chat_session::{
     append_chat_history_markdown, extract_mercari_cards_from_history,
     list_saved_chat_sessions, load_latest_chat_session,
-    save_chat_session_snapshot, ChatMessage, ChatRole, SavedChatSession,
+    save_chat_session_snapshot, ChatMessage, ChatRole, MercariChatMeta, SavedChatSession,
+};
+use agent_chat_core::{
+    filter_mention_candidates, find_active_mention_query, MentionTarget,
 };
 use crate::mercari::MercariProductCard;
 use crate::tui::text::{truncate_display, wrap_text, TextInput};
@@ -88,11 +91,13 @@ pub fn save_chat_session(llm_home: &Path, state: &ChatState) {
         history: state.history.clone(),
         api_messages: state.api_messages.clone(),
         updated_at: Local::now().format("%Y-%m-%d %H:%M").to_string(),
-        mercari_cards: state
-            .mercari_cards
-            .iter()
-            .map(|p| p.card.clone())
-            .collect(),
+        extra: MercariChatMeta {
+            mercari_cards: state
+                .mercari_cards
+                .iter()
+                .map(|p| p.card.clone())
+                .collect(),
+        },
     };
     save_chat_session_snapshot(llm_home, &snap);
 }
@@ -237,8 +242,8 @@ impl ChatState {
         }
         self.chat_log_path = Some(s.log_path);
         self.scroll_from_bottom = s.scroll_from_bottom;
-        let restored_cards = if !s.mercari_cards.is_empty() {
-            s.mercari_cards
+        let restored_cards = if !s.extra.mercari_cards.is_empty() {
+            s.extra.mercari_cards
         } else {
             extract_mercari_cards_from_history(&s.history)
         };
@@ -302,10 +307,23 @@ impl ChatState {
     }
 }
 
-pub fn chat_autocomplete_candidates(input: &str) -> Vec<(&'static str, &'static str)> {
-    const ITEMS: &[(&str, &str)] = &[
-        ("@doctor", "Ask Ayurveda & Chinese medicine models"),
-        ("@mercari", "Search jp.mercari.com via local mercari-mcp"),
+pub fn chat_mention_targets() -> Vec<MentionTarget> {
+    vec![
+        MentionTarget::new(
+            "doctor",
+            "Doctor",
+            "Ask Ayurveda & Chinese medicine models",
+        ),
+        MentionTarget::new(
+            "mercari",
+            "Mercari",
+            "Search jp.mercari.com via local mercari-mcp",
+        ),
+    ]
+}
+
+pub fn chat_autocomplete_candidates(input: &str) -> Vec<(String, String)> {
+    const SLASH_COMMANDS: &[(&str, &str)] = &[
         ("/history", "Recover a saved conversation"),
         ("/retry", "Re-execute the last user message"),
         ("/export", "Export current chat to Markdown"),
@@ -319,18 +337,29 @@ pub fn chat_autocomplete_candidates(input: &str) -> Vec<(&'static str, &'static 
         ("/reset", "Start a new conversation"),
         ("/stats", "Show last reply speed & token stats"),
     ];
+
+    if let Some(q) = find_active_mention_query(input, input.len()) {
+        let targets = chat_mention_targets();
+        let low_q = q.query.to_ascii_lowercase();
+        return filter_mention_candidates(&targets, &q.query)
+            .into_iter()
+            .filter(|t| t.handle.to_ascii_lowercase() != low_q)
+            .map(|t| (format!("@{}", t.handle), t.description.clone()))
+            .collect();
+    }
+
     let trimmed = input.trim_start();
     if trimmed.is_empty() || trimmed.contains(' ') || trimmed.contains('\n') {
         return Vec::new();
     }
-    if !trimmed.starts_with('@') && !trimmed.starts_with('/') {
+    if !trimmed.starts_with('/') {
         return Vec::new();
     }
     let low = trimmed.to_ascii_lowercase();
-    ITEMS
+    SLASH_COMMANDS
         .iter()
-        .copied()
         .filter(|(cmd, _)| cmd.starts_with(&low) && *cmd != low)
+        .map(|(cmd, desc)| ((*cmd).to_string(), (*desc).to_string()))
         .collect()
 }
 
@@ -376,7 +405,7 @@ pub fn render(f: &mut Frame, area: Rect, state: &ChatState, editing: bool, spinn
                 spans.push(Span::styled("  ·  ", Style::default().fg(MUTED)));
             }
             spans.push(Span::styled(
-                *cmd,
+                cmd.clone(),
                 Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
             ));
             spans.push(Span::styled(
@@ -550,11 +579,11 @@ fn render_controls_bar(f: &mut Frame, area: Rect, state: &ChatState, spinner: ch
         Line::from(Span::styled(s, Style::default().fg(ACCENT)))
     } else if let Some(ref st) = state.last_stats {
         let tm = &st.timings;
-        let gen = tm.get("predicted_n").and_then(|v| v.as_u64()).unwrap_or(0);
+        let generated = tm.get("predicted_n").and_then(|v| v.as_u64()).unwrap_or(0);
         let pps = tm.get("predicted_per_second").and_then(|v| v.as_f64()).unwrap_or(0.0);
         let used = tm.get("cache_n").and_then(|v| v.as_u64()).unwrap_or(0)
             + tm.get("prompt_n").and_then(|v| v.as_u64()).unwrap_or(0)
-            + gen;
+            + generated;
         let (ctx_s, ctx_col) = match st.info.n_ctx.filter(|&t| t > 0) {
             Some(tot) => {
                 let pct = (used as f64 / tot as f64) * 100.0;
@@ -572,7 +601,7 @@ fn render_controls_bar(f: &mut Frame, area: Rect, state: &ChatState, spinner: ch
         };
         Line::from(vec![
             Span::styled(
-                format!(" {} tok @ {pps:.1} tok/s{th_s}", fmt_num(gen)),
+                format!(" {} tok @ {pps:.1} tok/s{th_s}", fmt_num(generated)),
                 Style::default().fg(MUTED),
             ),
             Span::styled(ctx_s, Style::default().fg(ctx_col)),

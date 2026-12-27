@@ -241,6 +241,7 @@ impl App {
         let Some(mut child) = self.server_child.take() else {
             return;
         };
+        #[cfg(unix)]
         if let Some(pid) = child.id() {
             unsafe {
                 libc::kill(pid as i32, libc::SIGTERM);

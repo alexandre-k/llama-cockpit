@@ -84,15 +84,22 @@ pub fn upgrade_mercari_photo_to_720px(url: &str) -> String {
     url.to_string()
 }
 
+fn mercari_targets() -> [agent_chat_core::MentionTarget; 1] {
+    [agent_chat_core::MentionTarget::new(
+        "mercari",
+        "Mercari",
+        "Search jp.mercari.com via local mercari-mcp",
+    )]
+}
+
 /// If `raw` contains `@mercari <criteria>`, return `Some(criteria)`.
 pub fn extract_mercari_query(raw: &str) -> Option<String> {
-    let lower = raw.to_ascii_lowercase();
-    let idx = lower.find("@mercari")?;
-    let after = raw[idx + "@mercari".len()..].trim();
-    if after.is_empty() {
+    let targets = mercari_targets();
+    let parsed = agent_chat_core::parse_agent_mentions(raw, &targets);
+    if parsed.matched.is_empty() || parsed.stripped_text.is_empty() {
         None
     } else {
-        Some(after.to_string())
+        Some(parsed.stripped_text)
     }
 }
 
@@ -958,9 +965,10 @@ mod tests {
         );
         assert_eq!(
             extract_mercari_query("hey @Mercari   macbook air m2  "),
-            Some("macbook air m2".to_string())
+            Some("hey macbook air m2".to_string())
         );
         assert_eq!(extract_mercari_query("normal chat message"), None);
+        assert_eq!(extract_mercari_query("email@mercari.com"), None);
         assert_eq!(extract_mercari_query("@mercari   "), None);
     }
 
