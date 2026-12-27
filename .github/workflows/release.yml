@@ -16,15 +16,41 @@ permissions:
 
 jobs:
   build:
-    name: Build (${{ matrix.variant }})
-    runs-on: ubuntu-latest
+    name: Build (${{ matrix.variant.name }} / ${{ matrix.target_spec.os_label }})
+    runs-on: ${{ matrix.runner }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - variant: tui
+        target_spec:
+          - os_label: linux-x86_64
+            runner: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            ext: ""
+            use_cross: false
+          - os_label: macos-x86_64
+            runner: macos-latest
+            target: x86_64-apple-darwin
+            ext: ""
+            use_cross: false
+          - os_label: macos-arm64
+            runner: macos-latest
+            target: aarch64-apple-darwin
+            ext: ""
+            use_cross: false
+          - os_label: freebsd-x86_64
+            runner: ubuntu-latest
+            target: x86_64-unknown-freebsd
+            ext: ""
+            use_cross: true
+          - os_label: windows-x86_64
+            runner: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: ".exe"
+            use_cross: false
+        variant:
+          - name: tui
             cargo_args: "--locked"
-          - variant: headless
+          - name: headless
             cargo_args: "--locked --no-default-features"
 
     steps:
@@ -33,26 +59,41 @@ jobs:
 
       - name: Install Rust toolchain
         uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target_spec.target }}
 
       - name: Cache Cargo
         uses: Swatinem/rust-cache@v2
 
-      - name: Run unit tests
-        run: cargo test --bin llm ${{ matrix.cargo_args }}
+      - name: Install cross (for FreeBSD)
+        if: matrix.target_spec.use_cross
+        uses: taiki-e/install-action@cross
 
-      - name: Build release binary
-        run: cargo build --release --bin llm ${{ matrix.cargo_args }}
+      - name: Run unit tests (native targets)
+        if: matrix.target_spec.target == 'x86_64-unknown-linux-gnu' || matrix.target_spec.target == 'aarch64-apple-darwin' || matrix.target_spec.target == 'x86_64-pc-windows-msvc'
+        run: cargo test --bin llm --target ${{ matrix.target_spec.target }} ${{ matrix.variant.cargo_args }}
 
-      - name: Package release archive
+      - name: Build release binary (cargo)
+        if: "!matrix.target_spec.use_cross"
+        run: cargo build --release --bin llm --target ${{ matrix.target_spec.target }} ${{ matrix.variant.cargo_args }}
+
+      - name: Build release binary (cross)
+        if: matrix.target_spec.use_cross
+        run: cross build --release --bin llm --target ${{ matrix.target_spec.target }} ${{ matrix.variant.cargo_args }}
+
+      - name: Stage executable binary
+        shell: bash
         run: |
           mkdir -p dist
-          tar -C target/release -czf "dist/llm-${{ matrix.variant }}-linux-x86_64.tar.gz" llm
-          (cd dist && sha256sum "llm-${{ matrix.variant }}-linux-x86_64.tar.gz" > "llm-${{ matrix.variant }}-linux-x86_64.tar.gz.sha256")
+          out="dist/llm-${{ matrix.variant.name }}-${{ matrix.target_spec.os_label }}${{ matrix.target_spec.ext }}"
+          cp "target/${{ matrix.target_spec.target }}/release/llm${{ matrix.target_spec.ext }}" "$out"
+          chmod +x "$out" || true
+          (cd dist && sha256sum "$(basename "$out")" > "$(basename "$out").sha256")
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
-          name: llm-${{ matrix.variant }}
+          name: llm-${{ matrix.variant.name }}-${{ matrix.target_spec.os_label }}
           path: dist/*
 
   release:
@@ -77,7 +118,4 @@ jobs:
         with:
           tag_name: ${{ inputs.tag || github.ref_name }}
           generate_release_notes: true
-          files: |
-            artifacts/llm-tui-linux-x86_64.tar.gz
-            artifacts/llm-headless-linux-x86_64.tar.gz
-            artifacts/SHA256SUMS.txt
+          files: artifacts/*
