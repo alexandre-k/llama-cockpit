@@ -1,5 +1,6 @@
 use crate::api::fmt_num;
 use crate::eval::{BenchRunResult, DEFAULT_PAIRS, EvalItemRow, EvalSummaryRow};
+use crate::tui::text::wrap_text;
 use crate::tui::ui::{ACCENT, ERR, FG, MUTED, OK, WARN};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -142,41 +143,44 @@ pub fn render(
 }
 
 fn render_bench(f: &mut Frame, area: Rect, state: &BenchEvalState, spinner: char) {
-    let chunks = Layout::default()
-        .direction(Direction::Vertical)
-        .constraints([Constraint::Length(4), Constraint::Min(6)])
-        .split(area);
-
-    let status_s = if state.bench_running {
+    let wrap_w = area.width.saturating_sub(2).max(10) as usize;
+    let mut header_lines = vec![Line::from(vec![
+        Span::styled(" Model: ", Style::default().fg(MUTED)),
         Span::styled(
+            state.bench_model.clone(),
+            Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
+        ),
+        Span::styled(
+            "   (m pick model · r run · Esc cancel)",
+            Style::default().fg(MUTED),
+        ),
+    ])];
+    if state.bench_running {
+        header_lines.push(Line::from(Span::styled(
             format!(" {spinner} {}", state.bench_status),
             Style::default().fg(ACCENT),
-        )
+        )));
     } else if let Some(ref e) = state.bench_error {
-        Span::styled(format!(" Error: {e}"), Style::default().fg(ERR))
+        for l in wrap_text(&format!(" Error: {e}"), wrap_w) {
+            header_lines.push(Line::from(Span::styled(l, Style::default().fg(ERR))));
+        }
     } else {
-        Span::styled(
+        header_lines.push(Line::from(Span::styled(
             " Press 'r' or Enter to run (2 passes, prompt reading + writing speed).",
             Style::default().fg(MUTED),
-        )
-    };
+        )));
+    }
+    let header_h = (2 + header_lines.len() as u16)
+        .min((area.height / 2).max(4))
+        .max(4);
+
+    let chunks = Layout::default()
+        .direction(Direction::Vertical)
+        .constraints([Constraint::Length(header_h), Constraint::Min(6)])
+        .split(area);
 
     f.render_widget(
-        Paragraph::new(vec![
-            Line::from(vec![
-                Span::styled(" Model: ", Style::default().fg(MUTED)),
-                Span::styled(
-                    state.bench_model.clone(),
-                    Style::default().fg(ACCENT).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    "   (m pick model · r run · Esc cancel)",
-                    Style::default().fg(MUTED),
-                ),
-            ]),
-            Line::from(status_s),
-        ])
-        .block(
+        Paragraph::new(header_lines).wrap(Wrap { trim: false }).block(
             Block::default()
                 .title(" Speed Benchmark ")
                 .borders(Borders::ALL)
@@ -250,7 +254,15 @@ fn render_eval(
     spinner: char,
 ) {
     let show_step = state.eval_step_pause.is_some();
-    let mut constraints = vec![Constraint::Length(if area.width < 100 { 9 } else { 7 })];
+    let wrap_w = area.width.saturating_sub(2).max(10) as usize;
+    let err_extra = state
+        .eval_error
+        .as_ref()
+        .map(|e| wrap_text(&format!(" Error: {e}"), wrap_w).len() as u16)
+        .unwrap_or(0);
+    let base_cfg_h: u16 = if area.width < 100 { 9 } else { 7 };
+    let cfg_h = (base_cfg_h + err_extra).min((area.height / 2).max(base_cfg_h));
+    let mut constraints = vec![Constraint::Length(cfg_h)];
     if state.eval_running || state.eval_total > 0 {
         constraints.push(Constraint::Length(3));
     }

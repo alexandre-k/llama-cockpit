@@ -1,6 +1,6 @@
 use crate::tui::app::{App, InputMode, Modal, Tab, ToastKind};
 use crate::tui::tabs;
-use crate::tui::text::truncate_display;
+use crate::tui::text::{truncate_display, wrap_text};
 use mcp_open_access::x402_lightning::Network;
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -21,12 +21,22 @@ pub fn draw(f: &mut Frame, app: &App) {
         tabs::agent::render_qr(f, area, &app.agent);
         return;
     }
+    let (mode_label, mode_col) = mode_badge(app.mode);
+    let toast_lines = app
+        .toast
+        .as_ref()
+        .map(|t| build_toast_lines(mode_label, mode_col, t, area.width));
+    let bottom_h = toast_lines
+        .as_ref()
+        .map(|l| (l.len() as u16).clamp(1, (area.height / 2).max(1)))
+        .unwrap_or(1);
+
     let chunks = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
             Constraint::Length(1),
             Constraint::Min(8),
-            Constraint::Length(1),
+            Constraint::Length(bottom_h),
         ])
         .split(area);
 
@@ -66,7 +76,7 @@ pub fn draw(f: &mut Frame, app: &App) {
         ),
     }
 
-    render_bottom_bar(f, chunks[2], app);
+    render_bottom_bar(f, chunks[2], app, toast_lines);
 
     if let Some(ref modal) = app.modal {
         render_modal(f, area, modal);
@@ -138,35 +148,66 @@ fn render_top_bar(f: &mut Frame, area: Rect, app: &App) {
     f.render_widget(Paragraph::new(Line::from(spans)), area);
 }
 
-fn render_bottom_bar(f: &mut Frame, area: Rect, app: &App) {
-    let (mode_label, mode_col) = match app.mode {
+fn mode_badge(mode: InputMode) -> (&'static str, Color) {
+    match mode {
         InputMode::Normal => ("NORMAL", ACCENT),
         InputMode::Editing => ("EDIT", WARN),
         InputMode::Modal => ("MODAL", OK),
-    };
+    }
+}
 
-    if let Some(ref toast) = app.toast {
-        let col = match toast.kind {
-            ToastKind::Info => ACCENT,
-            ToastKind::Ok => OK,
-            ToastKind::Warn => WARN,
-            ToastKind::Error => ERR,
-        };
-        let line = Line::from(vec![
-            Span::styled(
-                format!(" {mode_label} "),
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(mode_col)
-                    .add_modifier(Modifier::BOLD),
-            ),
-            Span::raw(" "),
-            Span::styled(
-                truncate_display(&toast.message, area.width.saturating_sub(10) as usize),
-                Style::default().fg(col),
-            ),
-        ]);
-        f.render_widget(Paragraph::new(line), area);
+fn build_toast_lines(
+    mode_label: &str,
+    mode_col: Color,
+    toast: &crate::tui::app::Toast,
+    width: u16,
+) -> Vec<Line<'static>> {
+    let badge = format!(" {mode_label} ");
+    let prefix_w = badge.len() + 1;
+    let msg_w = (width as usize).saturating_sub(prefix_w).max(10);
+    let col = match toast.kind {
+        ToastKind::Info => ACCENT,
+        ToastKind::Ok => OK,
+        ToastKind::Warn => WARN,
+        ToastKind::Error => ERR,
+    };
+    let indent = " ".repeat(prefix_w);
+    wrap_text(&toast.message, msg_w)
+        .into_iter()
+        .enumerate()
+        .map(|(i, part)| {
+            if i == 0 {
+                Line::from(vec![
+                    Span::styled(
+                        badge.clone(),
+                        Style::default()
+                            .fg(Color::Black)
+                            .bg(mode_col)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::raw(" "),
+                    Span::styled(part, Style::default().fg(col)),
+                ])
+            } else {
+                Line::from(vec![
+                    Span::raw(indent.clone()),
+                    Span::styled(part, Style::default().fg(col)),
+                ])
+            }
+        })
+        .collect()
+}
+
+fn render_bottom_bar(
+    f: &mut Frame,
+    area: Rect,
+    app: &App,
+    toast_lines: Option<Vec<Line<'static>>>,
+) {
+    let (mode_label, mode_col) = mode_badge(app.mode);
+
+    if let Some(lines) = toast_lines {
+        f.render_widget(Paragraph::new(lines), area);
         return;
     }
 
@@ -750,7 +791,7 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
                 )));
             }
             f.render_widget(
-                Paragraph::new(lines).block(
+                Paragraph::new(lines).wrap(Wrap { trim: false }).block(
                     Block::default()
                         .title(" Configure Browser (Enter save · Esc cancel) ")
                         .borders(Borders::ALL)
@@ -758,6 +799,28 @@ fn render_modal(f: &mut Frame, area: Rect, modal: &Modal) {
                 ),
                 rect,
             );
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tui::app::Toast;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn test_build_toast_lines_wraps_to_width() {
+        let toast = Toast {
+            message: "Error: connection refused while talking to http://127.0.0.1:8080/v1/chat/completions".into(),
+            kind: ToastKind::Error,
+            expires_at: Instant::now() + Duration::from_secs(5),
+        };
+        let lines = build_toast_lines("NORMAL", ACCENT, &toast, 40);
+        assert!(lines.len() >= 3, "expected wrapped lines, got {}", lines.len());
+        for line in &lines {
+            let w = line.width();
+            assert!(w <= 40, "line exceeded window width 40: {w}");
         }
     }
 }

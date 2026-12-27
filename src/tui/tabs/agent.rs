@@ -11,7 +11,7 @@ use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
-use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph};
+use ratatui::widgets::{Block, Borders, Clear, List, ListItem, ListState, Paragraph, Wrap};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -296,7 +296,10 @@ fn render_news(f: &mut Frame, area: Rect, state: &AgentState) {
                 Style::default().fg(MUTED),
             ))
         };
-        f.render_widget(Paragraph::new(hint).block(list_block), cols[0]);
+        f.render_widget(
+            Paragraph::new(hint).wrap(Wrap { trim: false }).block(list_block),
+            cols[0],
+        );
     } else {
         let w = cols[0].width.saturating_sub(5) as usize;
         let items: Vec<ListItem> = state

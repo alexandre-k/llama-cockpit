@@ -178,6 +178,7 @@ fn render_errors(f: &mut Frame, area: Rect, state: &LogsState) {
     if let Some(ref msg) = state.errors_msg {
         f.render_widget(
             Paragraph::new(format!(" {msg}"))
+                .wrap(Wrap { trim: false })
                 .block(block)
                 .style(Style::default().fg(WARN)),
             area,
@@ -265,6 +266,7 @@ fn render_history(f: &mut Frame, area: Rect, state: &LogsState) {
     if let Some(ref err) = state.conv_error {
         f.render_widget(
             Paragraph::new(format!(" {err}"))
+                .wrap(Wrap { trim: false })
                 .block(list_block)
                 .style(Style::default().fg(WARN)),
             panes[0],

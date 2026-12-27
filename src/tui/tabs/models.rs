@@ -3,7 +3,7 @@ use crate::hf_advisor::clean_recommendation_text;
 use crate::install::{HfRepo, HfRepoFiles};
 use crate::orphans::{CleanupReport, fmt_gb, fmt_gib};
 use crate::tui::app::DownloadProgress;
-use crate::tui::text::{TextInput, truncate_display};
+use crate::tui::text::{TextInput, truncate_display, wrap_text};
 use crate::tui::ui::{ACCENT, ERR, FG, MUTED, OK, WARN};
 use ratatui::Frame;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
@@ -296,7 +296,14 @@ pub fn render(f: &mut Frame, area: Rect, state: &ModelsState, spinner: char) {
         state.job_running || state.job_progress.is_some() || !state.job_status.is_empty();
     let mut constraints = vec![Constraint::Length(1), Constraint::Min(6)];
     if show_job {
-        constraints.push(Constraint::Length(3));
+        let job_h = if state.job_progress.is_some() {
+            3
+        } else {
+            let wrap_w = area.width.saturating_sub(2).max(10) as usize;
+            let lines = wrap_text(&format!(" {}", state.job_status), wrap_w).len() as u16;
+            (2 + lines).clamp(3, (area.height / 3).max(3))
+        };
+        constraints.push(Constraint::Length(job_h));
     }
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -657,12 +664,29 @@ fn render_cleanup(f: &mut Frame, area: Rect, state: &ModelsState) {
 }
 
 fn render_huggingface(f: &mut Frame, area: Rect, state: &ModelsState, spinner: char) {
+    let wrap_w = area.width.saturating_sub(3).max(10) as usize;
+    let hf_err_lines: Vec<String> = state
+        .hf_error
+        .as_ref()
+        .map(|err| wrap_text(err, wrap_w))
+        .unwrap_or_default();
+    let search_h = if hf_err_lines.is_empty() {
+        3
+    } else {
+        (3 + hf_err_lines.len() as u16).min((area.height / 3).max(3))
+    };
     let chunks = Layout::default()
         .direction(Direction::Vertical)
-        .constraints([Constraint::Length(3), Constraint::Min(8)])
+        .constraints([Constraint::Length(search_h), Constraint::Min(8)])
         .split(area);
 
-    let search_border = if state.filtering { ACCENT } else { MUTED };
+    let search_border = if state.filtering {
+        ACCENT
+    } else if state.hf_error.is_some() {
+        ERR
+    } else {
+        MUTED
+    };
     let ai_badge = if state.hf_ai_enabled {
         Span::styled(
             "  [AI: ON]",
@@ -673,8 +697,8 @@ fn render_huggingface(f: &mut Frame, area: Rect, state: &ModelsState, spinner: c
     };
     let search_status = if state.hf_searching {
         format!("  {spinner} searching...")
-    } else if let Some(err) = &state.hf_error {
-        format!("  {err}")
+    } else if state.hf_error.is_some() {
+        String::new()
     } else {
         "  Enter: search · s: sort · r: advise · t: AI · m: model · Space: focus".to_string()
     };
@@ -691,13 +715,18 @@ fn render_huggingface(f: &mut Frame, area: Rect, state: &ModelsState, spinner: c
         search_spans.push(Span::raw(state.hf_query.value()));
     }
     search_spans.push(ai_badge);
-    search_spans.push(Span::styled(
-        search_status,
-        Style::default().fg(if state.hf_error.is_some() { ERR } else { MUTED }),
-    ));
-    let search_line = Line::from(search_spans);
+    if !search_status.is_empty() {
+        search_spans.push(Span::styled(search_status, Style::default().fg(MUTED)));
+    }
+    let mut search_lines = vec![Line::from(search_spans)];
+    for l in hf_err_lines {
+        search_lines.push(Line::from(Span::styled(
+            format!(" {l}"),
+            Style::default().fg(ERR),
+        )));
+    }
     f.render_widget(
-        Paragraph::new(search_line).block(
+        Paragraph::new(search_lines).block(
             Block::default()
                 .title(" Hugging Face GGUF Search (/ to search) ")
                 .borders(Borders::ALL)
@@ -1035,7 +1064,9 @@ fn render_job_strip(f: &mut Frame, area: Rect, state: &ModelsState, spinner: cha
         );
     } else {
         f.render_widget(
-            Paragraph::new(format!(" {}", state.job_status)).block(block),
+            Paragraph::new(format!(" {}", state.job_status))
+                .wrap(Wrap { trim: false })
+                .block(block),
             area,
         );
     }
